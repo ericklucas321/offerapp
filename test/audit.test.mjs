@@ -353,3 +353,53 @@ test('auditoria: suspender loja bloqueia transporte mesmo após leitura recente 
   assert.equal(policy.preflight(job).allowed, false);
   assert.equal(store.queueStats().queued, 1);
 });
+test('leitura expirada isolada falha só o trabalho; três seguidas suspendem a loja', (t) => {
+  const { platform, store, setNow } = setup(t);
+  store.db
+    .prepare("UPDATE store_connections SET state='ready' WHERE marketplace='mercadolivre'")
+    .run();
+  const state = () =>
+    store.prepare("SELECT state FROM store_connections WHERE marketplace='mercadolivre'").get()
+      .state;
+  let now = NOW;
+  const expireOne = () => {
+    const id = platform.addJob('mercadolivre', 'product', { productUrl: url + now });
+    platform.claimJob();
+    now += 181000;
+    setNow(now);
+    platform.expireJobs();
+    return store.prepare('SELECT state FROM browser_jobs WHERE id=?').get(id).state;
+  };
+  assert.equal(expireOne(), 'failed');
+  assert.equal(state(), 'ready');
+  assert.equal(expireOne(), 'failed');
+  assert.equal(state(), 'ready');
+  assert.equal(expireOne(), 'failed');
+  assert.equal(state(), 'attention');
+});
+test('resultado recebido zera a contagem de leituras expiradas', (t) => {
+  const { platform, store, setNow, observation } = setup(t);
+  store.db
+    .prepare("UPDATE store_connections SET state='ready' WHERE marketplace='mercadolivre'")
+    .run();
+  let now = NOW;
+  const expireOne = () => {
+    platform.addJob('mercadolivre', 'product', { productUrl: url + now });
+    platform.claimJob();
+    now += 181000;
+    setNow(now);
+    platform.expireJobs();
+  };
+  expireOne();
+  expireOne();
+  const id = platform.addJob('mercadolivre', 'search', { keyword: 'teste' });
+  platform.claimJob();
+  platform.completeJob(id, { urls: [] });
+  expireOne();
+  expireOne();
+  assert.equal(
+    store.prepare("SELECT state FROM store_connections WHERE marketplace='mercadolivre'").get()
+      .state,
+    'ready',
+  );
+});

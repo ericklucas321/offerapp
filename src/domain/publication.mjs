@@ -112,8 +112,7 @@ export class PublicationPolicy {
     return check;
   }
   preflight(job) {
-    if (this.store.setting('publication_paused', 'true') === 'true')
-      return { allowed: false, reason: 'Envios pausados' };
+    if (this.store.publicationPaused()) return { allowed: false, reason: 'Envios pausados' };
     const cancel = (reason) => {
       this.store.blockDelivery(job.delivery_id, reason);
       return { allowed: false, reason };

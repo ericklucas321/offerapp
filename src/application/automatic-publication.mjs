@@ -33,7 +33,7 @@ export class AutomaticPublication {
     const config = automaticConfiguration(this.store);
     if (
       !config.automaticEnabled ||
-      this.store.setting('publication_paused', 'true') === 'true' ||
+      this.store.publicationPaused() ||
       !this.publisherReady() ||
       !this.platform.bridgeConnected()
     )

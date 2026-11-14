@@ -5,6 +5,8 @@ import { repeatAllowed } from '../domain/rules.mjs';
 import { AutomaticPublication } from './automatic-publication.mjs';
 import { automaticConfiguration, checkAutomaticDelivery } from '../domain/automatic.mjs';
 
+const LEASE_EXPIRED = 'Tempo de leitura esgotado; a leitura será repetida.';
+const MAX_CONSECUTIVE_EXPIRIES = 3;
 export const STORES = { mercadolivre: 'Mercado Livre', amazon: 'Amazon', shopee: 'Shopee' };
 const hash = (v) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const parse = (v) => JSON.parse(v || '[]');
@@ -287,7 +289,7 @@ export class Platform {
     requireValue(batch && token === batch.token, 'publication_review_changed');
     if (batch.completed_at) return JSON.parse(batch.result);
     requireValue(this.now() - Date.parse(batch.created_at) <= 900000, 'publication_review_changed');
-    requireValue(this.store.setting('publication_paused', 'true') !== 'true', 'publication_paused');
+    requireValue(!this.store.publicationPaused(), 'publication_paused');
     const rows = JSON.parse(batch.snapshot);
     return this.store.transaction(() => {
       const currentGroups = new Map(this.groups().map((g) => [g.id, g]));
@@ -548,15 +550,29 @@ export class Platform {
       .run(marketplace);
   }
   expireJobs() {
-    for (const expired of this.store
-      .prepare("SELECT marketplace FROM browser_jobs WHERE state='running' AND leased_until<?")
-      .all(new Date(this.now()).toISOString()))
-      this.suspendStore(expired.marketplace, 'A leitura expirou. Valide a conexão novamente.');
+    const now = new Date(this.now()).toISOString();
+    const expired = this.store
+      .prepare("SELECT id,marketplace FROM browser_jobs WHERE state='running' AND leased_until<?")
+      .all(now);
+    if (!expired.length) return;
     this.store
       .prepare(
-        "UPDATE browser_jobs SET state='failed',error='Tempo de leitura esgotado; tente validar a conexão novamente.' WHERE state='running' AND leased_until<?",
+        "UPDATE browser_jobs SET state='failed',error=? WHERE state='running' AND leased_until<?",
       )
-      .run(new Date(this.now()).toISOString());
+      .run(LEASE_EXPIRED, now);
+    // One expired read is usually a closed tab or a sleeping computer, not a blocked account.
+    // Suspend the store only after several consecutive expirations without any result.
+    for (const { marketplace } of expired) {
+      const key = `lease_expiries_${marketplace}`;
+      const count = Number(this.store.setting(key, '0')) + 1;
+      if (count >= MAX_CONSECUTIVE_EXPIRIES) {
+        this.store.setSetting(key, '0');
+        this.suspendStore(
+          marketplace,
+          'A leitura expirou várias vezes. Valide a conexão novamente.',
+        );
+      } else this.store.setSetting(key, String(count));
+    }
   }
   completeJob(id, result) {
     requireValue(Number.isSafeInteger(id) && id > 0);
@@ -586,6 +602,7 @@ export class Platform {
       return;
     }
     requireValue(job.state === 'running' && Date.parse(job.leased_until) >= this.now());
+    this.store.setSetting(`lease_expiries_${job.marketplace}`, '0');
     if (result.error) {
       const reason = String(result.error).slice(0, 300);
       this.store
@@ -914,7 +931,8 @@ export class Platform {
       const recovered =
         refresh?.state === 'failed' &&
         connection?.state === 'ready' &&
-        Date.parse(connection.validated_at) > Date.parse(refresh.created_at);
+        (refresh.error === LEASE_EXPIRED ||
+          Date.parse(connection.validated_at) > Date.parse(refresh.created_at));
       if (
         !refresh ||
         recovered ||

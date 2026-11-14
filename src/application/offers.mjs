@@ -132,8 +132,7 @@ export class Offers {
   }
   publish(id, { confirmed, scheduledAt, reviewToken } = {}) {
     if (confirmed !== true) throw new Error('publication_confirmation_required');
-    if (this.store.setting('publication_paused', 'true') === 'true')
-      throw new Error('publication_paused');
+    if (this.store.publicationPaused()) throw new Error('publication_paused');
     const destination = this.store.setting('whatsapp_group_id');
     if (!destination.endsWith('@g.us')) throw new Error('destination_not_configured');
     const group = this.store

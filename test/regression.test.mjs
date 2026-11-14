@@ -23,6 +23,7 @@ function db(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'offers-test-'));
   const s = new Store({ dataDir: dir });
   t.after(() => s.close());
+  s.setSetting('publication_paused', 'false');
   return s;
 }
 test('bloqueia link comum, protocolo inseguro, marketplace divergente e confirmação ausente', () => {
@@ -238,4 +239,23 @@ test('grupo salvo persiste sem sessão WhatsApp ou cadastro de produtos', (t) =>
   assert.equal(s.setting('whatsapp_group_id'), '123@g.us');
   assert.equal(s.setting('whatsapp_group_name'), 'Ofertas');
   assert.equal(s.listOffers().length, 0);
+});
+
+test('banco sem configuração de pausa nunca envia', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'offers-unset-pause-'));
+  const s = new Store({ dataDir: dir });
+  t.after(() => s.close());
+  s.enqueue(s.createOffer(input).id, 'mock');
+  let sent = 0;
+  const w = createQueueWorker({
+    preflight: () => ({ allowed: true }),
+    store: s,
+    publisher: {
+      async send() {
+        sent++;
+      },
+    },
+  });
+  await w.tick();
+  assert.equal(sent, 0);
 });

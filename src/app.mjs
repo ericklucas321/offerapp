@@ -34,6 +34,17 @@ const worker = createQueueWorker({
   finalCheck: (job) => policy.preflight(job),
 });
 const server = createServer({ store, publisher, offers, root, platform });
+function backup() {
+  try {
+    const file = store.backupIfDue();
+    if (file) console.log(`Backup do banco: ${file}`);
+  } catch (error) {
+    console.error('Backup do banco falhou', error.message);
+  }
+}
+backup();
+const backupTimer = setInterval(backup, 3600000);
+backupTimer.unref();
 server.listen(port, '127.0.0.1', () => {
   console.log(`Offer Machine ${VERSION} → http://127.0.0.1:${server.address().port}`);
   worker.start();
@@ -45,6 +56,7 @@ let stopping = false;
 function stop() {
   if (stopping) return;
   stopping = true;
+  clearInterval(backupTimer);
   const drained = worker.stop();
   platform.stop();
   server.close(async () => {

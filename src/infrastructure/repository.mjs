@@ -49,9 +49,37 @@ export class Store {
     return statement;
   }
 
+  // Missing setting means paused: a fresh or partially migrated database never sends.
+  publicationPaused() {
+    return this.setting('publication_paused', 'true') !== 'false';
+  }
+
   close() {
     this.statements.clear();
     this.db.close();
+  }
+
+  // Daily consistent copy of the database (VACUUM INTO), keeping the newest `keep` files.
+  backupIfDue({ dir = path.join(this.dataDir, 'backup'), keep = 7, now = Date.now() } = {}) {
+    fs.mkdirSync(dir, { recursive: true });
+    const day = new Date(now).toISOString().slice(0, 10);
+    const target = path.join(dir, `offers-${day}.sqlite`);
+    let created = null;
+    if (!fs.existsSync(target)) {
+      const partial = `${target}.partial`;
+      fs.rmSync(partial, { force: true });
+      this.db.exec(`VACUUM INTO '${partial.replaceAll("'", "''")}'`);
+      fs.renameSync(partial, target);
+      created = target;
+    }
+    const old = fs
+      .readdirSync(dir)
+      .filter((name) => /^offers-\d{4}-\d{2}-\d{2}\.sqlite$/.test(name))
+      .sort()
+      .reverse()
+      .slice(keep);
+    for (const name of old) fs.rmSync(path.join(dir, name), { force: true });
+    return created;
   }
 
   transaction(work) {
