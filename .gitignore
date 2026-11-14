@@ -23,3 +23,6 @@ creds.json
 *.db
 *.db-shm
 *.db-wal
+
+# Portable Node.js runtime (downloaded locally)
+runtime/
