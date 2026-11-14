@@ -372,6 +372,16 @@ export class Platform {
         "SELECT id,marketplace,kind FROM browser_jobs WHERE state='running' AND leased_until<?",
       )
       .all(now);
+    // A connection left "validating" without a live test (e.g. expired before an update)
+    // must not keep the button locked.
+    this.store
+      .prepare(
+        "UPDATE store_connections SET state='attention',last_error=? WHERE state='validating' AND NOT EXISTS (SELECT 1 FROM browser_jobs j WHERE j.marketplace=store_connections.marketplace AND j.kind='validate' AND (j.state='pending' OR (j.state='running' AND j.leased_until>=?)))",
+      )
+      .run(
+        'O navegador não concluiu o teste em 3 minutos. Deixe a aba da loja aberta e teste de novo.',
+        now,
+      );
     if (!expired.length) return;
     this.store
       .prepare(

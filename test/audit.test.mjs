@@ -324,3 +324,15 @@ test('teste de conexão expirado mostra o motivo em vez de ficar validando', (t)
   assert.equal(connection.state, 'attention');
   assert.match(connection.last_error, /3 minutos/);
 });
+
+test('conexão presa em validação sem teste ativo é liberada', (t) => {
+  const { platform, store } = fixture(t);
+  store
+    .prepare("UPDATE store_connections SET state='validating' WHERE marketplace='mercadolivre'")
+    .run();
+  platform.claimJob();
+  assert.equal(platform.status().connections[0].state, 'attention');
+  platform.validateConnection('mercadolivre', url);
+  platform.claimJob();
+  assert.equal(platform.status().connections[0].state, 'validating');
+});
