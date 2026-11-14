@@ -23,7 +23,7 @@ function db(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'offers-test-'));
   const s = new Store({ dataDir: dir });
   t.after(() => s.close());
-  s.setSetting('publication_paused', 'false');
+  s.setOperation(true);
   return s;
 }
 test('bloqueia link comum, protocolo inseguro, marketplace divergente e confirmação ausente', () => {
@@ -70,16 +70,6 @@ test('cupom respeita percentual, teto, mínimo, expiração e regras inválidas'
     () => couponPrice(10000, 'X', { type: 'fixed', value: 10, expiresAt: '2020-01-01' }),
     /coupon_expired/,
   );
-});
-test('histórico inclui observações duplicadas, score explica componentes, variante é independente', (t) => {
-  const s = db(t);
-  const a = s.createOffer(input);
-  assert.throws(() => s.createOffer(input), /duplicate_offer/);
-  const b = s.createOffer({ ...input, price: 70 });
-  assert.equal(s.history('mercadolivre', a.product_key).count, 3);
-  assert.equal(s.history('mercadolivre', a.product_key).minimum_cents, 7000);
-  assert.ok(JSON.parse(b.score_detail).components.historical > 0);
-  assert.ok(s.createOffer({ ...input, variant: 'azul' }));
 });
 test('fila respeita agendamento, conexão, política e trava de concorrência', async (t) => {
   const s = db(t);
@@ -181,7 +171,7 @@ test('oferta legada já enfileirada nunca passa ao publisher', async (t) => {
   assert.equal(s.listDeliveries()[0].state, 'queued');
 });
 
-test('oferta manual sem código no link não requer produto previamente cadastrado', (t) => {
+test('link sem código de anúncio gera identidade estável pela URL', (t) => {
   const s = db(t);
   const manual = {
     ...input,
@@ -191,22 +181,6 @@ test('oferta manual sem código no link não requer produto previamente cadastra
   const offer = s.createOffer(manual);
   assert.match(offer.product_key, /^url:/);
   assert.equal(offer.status, 'ready');
-  assert.throws(
-    () => s.createOffer({ ...manual, productUrl: manual.productUrl + '?utm_source=whatsapp' }),
-    /duplicate_offer/,
-  );
-  assert.equal(
-    productIdentity('mercadolivre', 'https://mercadolivre.com.br/sec/EXEMPLO?a=1&b=2'),
-    productIdentity(
-      'mercadolivre',
-      'https://www.mercadolivre.com.br/sec/EXEMPLO?b=2&a=1&utm_medium=social#share',
-    ),
-  );
-  assert.notEqual(
-    productIdentity('mercadolivre', 'https://mercadolivre.com.br/sec/EXEMPLO?variant=blue'),
-    productIdentity('mercadolivre', 'https://mercadolivre.com.br/sec/EXEMPLO?variant=red'),
-  );
-  assert.equal(productIdentity('mercadolivre', input.productUrl), 'MLB123456789');
 });
 test('oferta aceita somente link afiliado oficial informado e exige confirmação', () => {
   const manual = {
@@ -229,18 +203,6 @@ test('oferta aceita somente link afiliado oficial informado e exige confirmaçã
     manual.affiliateUrl,
   );
 });
-test('grupo salvo persiste sem sessão WhatsApp ou cadastro de produtos', (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'offers-destination-'));
-  let s = new Store({ dataDir: dir });
-  assert.deepEqual(s.saveDestination('123@g.us', 'Ofertas'), { id: '123@g.us', name: 'Ofertas' });
-  s.close();
-  s = new Store({ dataDir: dir });
-  t.after(() => s.close());
-  assert.equal(s.setting('whatsapp_group_id'), '123@g.us');
-  assert.equal(s.setting('whatsapp_group_name'), 'Ofertas');
-  assert.equal(s.listOffers().length, 0);
-});
-
 test('banco sem configuração de pausa nunca envia', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'offers-unset-pause-'));
   const s = new Store({ dataDir: dir });

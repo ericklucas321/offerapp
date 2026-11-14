@@ -57,3 +57,40 @@ export function migratePlatform(db) {
     throw error;
   }
 }
+
+// Version 4: one operation control and one group authorization.
+// Keeps the most restrictive state of the former controls and never widens destinations.
+export function migrateOperation(db) {
+  if (db.prepare('SELECT 1 FROM schema_migrations WHERE version=4').get()) return;
+  const setting = (key) => db.prepare('SELECT value FROM settings WHERE key=?').get(key)?.value;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const active =
+      setting('automatic_enabled') === 'true' &&
+      setting('search_enabled') === 'true' &&
+      setting('publication_paused') === 'false';
+    let authorized = [];
+    try {
+      authorized = JSON.parse(setting('automatic_groups') || '[]');
+    } catch {
+      authorized = [];
+    }
+    if (!Array.isArray(authorized)) authorized = [];
+    for (const group of db.prepare('SELECT id,enabled FROM destination_groups').all())
+      if (group.enabled && !authorized.includes(group.id))
+        db.prepare('UPDATE destination_groups SET enabled=0,revision=revision+1 WHERE id=?').run(
+          group.id,
+        );
+    db.prepare(
+      "UPDATE deliveries SET state='cancelled',last_error=? WHERE state='queued' AND mode!='automatic'",
+    ).run('Aprovação manual removida nesta versão; este envio não foi realizado.');
+    db.prepare(
+      "INSERT INTO settings(key,value) VALUES('operation_active',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+    ).run(String(active));
+    db.prepare('INSERT INTO schema_migrations VALUES(4,?)').run(new Date().toISOString());
+    db.exec('COMMIT');
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK');
+    throw error;
+  }
+}

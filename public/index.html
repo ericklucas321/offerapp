@@ -15,9 +15,8 @@
         >
         <p class="nav-label">SUA OPERAÇÃO</p>
         <nav aria-label="Navegação principal">
-          <button data-section="offers" aria-current="page">
-            <span aria-hidden="true">▤</span> Revisar
-            <span id="reviewCount" class="nav-count">0</span>
+          <button data-section="operation" aria-current="page">
+            <span aria-hidden="true">▶</span> Operação
           </button>
           <button data-section="deliveries"><span aria-hidden="true">↗</span> Envios</button>
           <button data-section="settings"><span aria-hidden="true">⚙</span> Configurações</button>
@@ -34,95 +33,63 @@
             <span id="operationStatus" role="status">Conectando ao Offer…</span
             ><span id="connectionDetail" class="muted"></span>
           </div>
-          <button id="pauseButton" class="secondary small">Envios pausados</button>
+          <button id="operationButton" class="small">Iniciar</button>
         </header>
         <main id="main" tabindex="-1">
-          <section id="offersView" aria-labelledby="reviewTitle">
+          <section id="operationView" aria-labelledby="operationTitle">
             <div class="page-heading">
               <div>
-                <p class="eyebrow">CURADORIA</p>
-                <h1 id="reviewTitle">Boas ofertas começam aqui.</h1>
-                <p>Confira as sugestões, escolha os destinos e aprove o que vale compartilhar.</p>
+                <p class="eyebrow">OPERAÇÃO</p>
+                <h1 id="operationTitle">Busca e envio automáticos.</h1>
+                <p>
+                  O Offer pesquisa os temas a cada 30 minutos e envia o que cumpre as regras de cada
+                  tema e grupo. Um link adicionado aqui segue as mesmas regras.
+                </p>
               </div>
-              <button id="newManual" class="secondary">＋ Adicionar oferta</button>
             </div>
             <div id="setupGuide" class="setup-guide" hidden></div>
             <div class="summary-grid">
-              <button class="summary-card" data-quick-filter="ready">
-                <span>Prontas para revisar</span><strong id="readyCount">0</strong
-                ><small>Dados e link conferidos <span>↗</span></small>
-              </button>
-              <button class="summary-card" data-quick-filter="pending">
-                <span>Precisam de atenção</span><strong id="pendingCount">0</strong
-                ><small>Resolva antes de aprovar <span>↗</span></small>
-              </button>
+              <div class="summary-card">
+                <span>Operação</span><strong id="operationState">—</strong
+                ><small id="operationDetail"></small>
+              </div>
               <button class="summary-card" data-open-queue>
                 <span>Na fila de envios</span><strong id="queueCount">0</strong
-                ><small>Organizadas por grupo <span>↗</span></small>
+                ><small>Organizados por grupo <span>↗</span></small>
               </button>
+              <div class="summary-card">
+                <span>Enviados hoje</span><strong id="sentToday">0</strong
+                ><small>Horário de Brasília</small>
+              </div>
             </div>
+            <form id="linkForm" class="settings-card">
+              <h2>Adicionar por link</h2>
+              <p class="muted">
+                Cole o link de um produto e escolha o tema. O navegador lê preço, estoque e gera o
+                link afiliado; o tema define palavras-chave, faixa de preço, lojas e grupos.
+              </p>
+              <div class="fields-row">
+                <label class="field-label"
+                  >Link do produto<input
+                    name="productUrl"
+                    type="url"
+                    required
+                    maxlength="2048"
+                    placeholder="https://…"
+                /></label>
+                <label class="field-label">Tema<select name="topicId" required></select></label>
+              </div>
+              <div class="form-actions"><button type="submit">Adicionar link</button></div>
+            </form>
             <div class="list-panel">
               <div class="list-heading">
                 <div>
-                  <h2>Ofertas para revisar</h2>
-                  <span id="listDescription" class="muted"></span>
-                </div>
-                <button id="searchToggle" class="secondary small">Ativar busca contínua</button>
-              </div>
-              <div class="toolbar">
-                <div class="filter-tabs" aria-label="Situação">
-                  <button data-filter="all" aria-pressed="true">Todas</button
-                  ><button data-filter="ready" aria-pressed="false">Prontas</button
-                  ><button data-filter="pending" aria-pressed="false">Pendências</button>
-                </div>
-                <div class="list-filters">
-                  <label class="sr-only" for="searchInput">Buscar produto</label
-                  ><input id="searchInput" type="search" placeholder="Buscar produto…" /><label
-                    class="sr-only"
-                    for="storeFilter"
-                    >Filtrar loja</label
-                  ><select id="storeFilter">
-                    <option value="all">Todas as lojas</option>
-                    <option value="mercadolivre">Mercado Livre</option>
-                    <option value="amazon">Amazon</option>
-                    <option value="shopee">Shopee</option>
-                  </select>
+                  <h2>Links adicionados</h2>
+                  <span id="searchDescription" class="muted"></span>
                 </div>
               </div>
-              <button id="newSuggestions" class="new-suggestions" hidden>
-                Há atualizações. Limpar seleção e atualizar a lista
-              </button>
-              <div class="list-labels">
-                <label class="check"
-                  ><input
-                    id="selectPage"
-                    type="checkbox"
-                    aria-label="Selecionar ofertas prontas desta página"
-                  />
-                  Produto</label
-                ><span>Preço</span><span>Situação e destinos</span><span></span>
-              </div>
-              <div id="offerRows" aria-live="polite">
-                <div class="empty-state">Carregando suas ofertas…</div>
-              </div>
-              <div class="pagination">
-                <span id="pageInfo" class="muted"></span>
-                <div>
-                  <button id="previousPage" class="secondary small">← Anterior</button
-                  ><button id="nextPage" class="secondary small">Próxima →</button>
-                </div>
-              </div>
-            </div>
-            <div class="batch-bar">
-              <div>
-                <strong id="selectionCount">Nenhuma oferta selecionada</strong
-                ><span id="selectionHelp">Selecione as ofertas prontas para revisar o lote.</span>
-              </div>
-              <div>
-                <button id="clearSelection" class="text-button" hidden>Limpar</button
-                ><button id="reviewBatch" disabled>
-                  Revisar lote <span aria-hidden="true">→</span>
-                </button>
+              <div id="linkRows" aria-live="polite">
+                <div class="empty-state">Carregando…</div>
               </div>
             </div>
           </section>
@@ -160,7 +127,7 @@
               <div>
                 <p class="eyebrow">DO SEU JEITO</p>
                 <h1 id="settingsTitle">Prepare sua operação.</h1>
-                <p>Conecte suas contas, escolha os temas e defina o ritmo de cada grupo.</p>
+                <p>Conecte suas contas, habilite os grupos e defina os temas e preços.</p>
               </div>
             </div>
             <div class="settings-tabs" aria-label="Etapas de configuração">
@@ -171,52 +138,17 @@
             <div id="settingsContent"></div>
           </section>
         </main>
-        <footer>Offer <span>Você escolhe. O Offer organiza.</span></footer>
+        <footer>Offer <span>Você define as regras. O Offer opera.</span></footer>
       </div>
     </div>
     <dialog id="detailDialog" class="drawer" aria-labelledby="detailTitle">
       <div class="dialog-heading">
         <div>
-          <p class="eyebrow">REVISÃO DA OFERTA</p>
-          <h2 id="detailTitle">Conferir oferta</h2>
+          <h2 id="detailTitle">Mensagem do envio</h2>
         </div>
-        <button class="icon-button" data-close="detailDialog" aria-label="Fechar detalhes">
-          ×
-        </button>
+        <button class="icon-button" data-close="detailDialog" aria-label="Fechar">×</button>
       </div>
       <div id="detailContent"></div>
-    </dialog>
-    <dialog id="batchDialog" aria-labelledby="batchTitle">
-      <div class="dialog-heading">
-        <div>
-          <p class="eyebrow">ÚLTIMA CONFERÊNCIA</p>
-          <h2 id="batchTitle">Revisar lote</h2>
-        </div>
-        <button class="icon-button" data-close="batchDialog" aria-label="Fechar revisão do lote">
-          ×
-        </button>
-      </div>
-      <p id="batchSummary"></p>
-      <div id="batchContent"></div>
-      <p id="batchError" class="inline-error" role="alert" hidden></p>
-      <div class="dialog-actions">
-        <button class="secondary" data-close="batchDialog">Voltar</button
-        ><button id="confirmBatch">Confirmar aprovação</button>
-      </div>
-    </dialog>
-    <dialog id="captureDialog" aria-labelledby="captureTitle">
-      <div class="dialog-heading">
-        <h2 id="captureTitle">Conferir captura</h2>
-        <button class="icon-button" data-close="captureDialog" aria-label="Fechar captura">
-          ×
-        </button>
-      </div>
-      <p>Confira os produtos que serão adicionados à revisão.</p>
-      <ul id="capturePreview"></ul>
-      <div class="dialog-actions">
-        <button class="secondary" data-close="captureDialog">Cancelar</button
-        ><button id="confirmCapture">Adicionar à revisão</button>
-      </div>
     </dialog>
     <div id="toast" role="status" hidden>
       <span id="toastText"></span><button id="closeToast" aria-label="Dispensar mensagem">×</button>

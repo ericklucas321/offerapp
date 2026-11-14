@@ -1,8 +1,9 @@
-export function automaticConfiguration(store) {
-  return {
-    automaticEnabled: store.setting('automatic_enabled', 'false') === 'true',
-    automaticGroupIds: JSON.parse(store.setting('automatic_groups', '[]')),
-  };
+// Authorized destinations are the enabled groups; there is no second authorization list.
+export function authorizedGroupIds(store) {
+  return store
+    .prepare('SELECT id FROM destination_groups WHERE enabled=1')
+    .all()
+    .map((g) => g.id);
 }
 const words = (value) =>
   String(value)
@@ -45,13 +46,13 @@ export function automaticTopic(store, offer, destination) {
   );
 }
 export function checkAutomaticDelivery(store, offer, destination) {
-  const config = automaticConfiguration(store);
-  if (!config.automaticEnabled || !config.automaticGroupIds.includes(destination))
-    return { allowed: false, reason: 'Envio automático desligado para este grupo' };
+  if (!store.operationActive()) return { allowed: false, reason: 'Operação pausada' };
+  if (!authorizedGroupIds(store).includes(destination))
+    return { allowed: false, reason: 'Grupo desabilitado para envios' };
   if (!automaticTopic(store, offer, destination))
     return {
       allowed: false,
-      reason: 'Oferta fora dos temas, lojas ou preços atuais do automático',
+      reason: 'Oferta fora dos temas, lojas ou preços atuais',
     };
   return { allowed: true, reason: '' };
 }

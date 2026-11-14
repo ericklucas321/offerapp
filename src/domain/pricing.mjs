@@ -40,34 +40,3 @@ export function couponPrice(priceCents, code, rules, now = Date.now()) {
   details.push('Sujeito à elegibilidade e disponibilidade no checkout.');
   return { final: Math.max(0, priceCents - discount), condition: details.join(' ') };
 }
-export function scoreOffer(offer, history, weights = {}) {
-  const w = { historical: 60, advertised: 20, coupon: 20, ...weights };
-  if (Object.values(w).some((v) => typeof v !== 'number' || !Number.isFinite(v) || v < 0))
-    throw new Error('invalid_score_weights');
-  const components = {};
-  const average = history?.average_cents;
-  components.historical = average
-    ? Math.max(0, Math.min(1, (average - offer.priceCents) / average / 0.3)) * w.historical
-    : 0;
-  components.advertised = offer.oldPriceCents
-    ? Math.max(
-        0,
-        Math.min(1, (offer.oldPriceCents - offer.priceCents) / offer.oldPriceCents / 0.5),
-      ) * w.advertised
-    : 0;
-  components.coupon = offer.finalPriceCents < offer.priceCents ? w.coupon : 0;
-  return {
-    score: Math.round(
-      Math.max(
-        0,
-        Math.min(
-          100,
-          Object.values(components).reduce((a, b) => a + b, 0),
-        ),
-      ),
-    ),
-    components,
-    historyCount: history?.count || 0,
-    confidence: (history?.count || 0) >= 5 ? 'observed_history' : 'limited_history',
-  };
-}

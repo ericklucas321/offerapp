@@ -4,9 +4,6 @@ export const RULES = Object.freeze({
   endHour: 22,
   minIntervalMs: 3600000,
   freshnessMs: 900000,
-  historyMinimum: 5,
-  historySpanMs: 86400000,
-  discount: 0.15,
   repeatMs: 259200000,
   repeatReduction: 0.1,
 });
@@ -27,42 +24,6 @@ export function localClock(now) {
     day: `${parts.year}-${parts.month}-${parts.day}`,
     hour: Number(parts.hour),
     minute: Number(parts.minute),
-  };
-}
-export function historyMedian(rows) {
-  const values = rows.map((row) => row.price_cents).sort((a, b) => a - b);
-  const n = values.length;
-  return n ? (n % 2 ? values[(n - 1) / 2] : (values[n / 2 - 1] + values[n / 2]) / 2) : null;
-}
-export function evaluateCandidate(candidate, history, now = Date.now()) {
-  const reasons = [];
-  const observations = history.filter(
-    (row) => Date.parse(row.observed_at) < Date.parse(candidate.observed_at),
-  );
-  const distinct = [...new Map(observations.map((row) => [row.observed_at, row])).values()];
-  const times = distinct.map((row) => Date.parse(row.observed_at));
-  const median = historyMedian(distinct);
-  if (candidate.available !== 1 && candidate.available !== true)
-    reasons.push('Estoque não confirmado');
-  const age = now - Date.parse(candidate.observed_at);
-  if (!Number.isFinite(age) || age < 0 || age > RULES.freshnessMs)
-    reasons.push('Preço desatualizado');
-  if (!candidate.affiliate_url || candidate.affiliate_confirmed !== 1)
-    reasons.push('Aguardando link afiliado confirmado');
-  if (
-    distinct.length < RULES.historyMinimum ||
-    Math.max(...times) - Math.min(...times) < RULES.historySpanMs
-  )
-    reasons.push('Histórico insuficiente: mínimo de 5 observações em 24 horas');
-  const discount = median ? 1 - candidate.price_cents / median : 0;
-  if (discount + 1e-10 < RULES.discount)
-    reasons.push('Preço ainda não caiu 15% em relação à mediana');
-  return {
-    eligible: reasons.length === 0,
-    reasons,
-    medianCents: median,
-    discount,
-    observations: distinct.length,
   };
 }
 export function repeatAllowed(last, price, now = Date.now()) {

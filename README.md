@@ -8,34 +8,34 @@ Execute `INSTALAR.bat` na primeira instalação e `INICIAR.bat` para abrir o apl
 
 ## Configurar e usar
 
-1. Em **Configurações**, conecte o WhatsApp e a extensão do navegador. A extensão atual é a **0.3.8**: extraia o download, carregue a pasta em `chrome://extensions` ou `edge://extensions` e clique **Conectar extensão** no painel. Depois de atualizar os arquivos, recarregue a extensão.
+1. Em **Configurações → Conexões**, conecte o WhatsApp e a extensão do navegador. A extensão atual é a **0.4.0**: extraia o download, carregue a pasta em `chrome://extensions` ou `edge://extensions` e clique **Conectar extensão** no painel. Depois de atualizar os arquivos, recarregue a extensão.
 2. Valide cada loja com um produto real, usando sua conta afiliada conectada no navegador.
-3. Escolha os **grupos**, seus horários e o intervalo entre envios. Os horários usam Brasília. Início igual ao fim permite 24 horas.
-4. Defina **temas e preços**: palavras-chave, lojas, faixa de preço e grupos de destino.
-5. Ative a **busca contínua**. Ela pesquisa a cada 30 minutos, sem executar dois ciclos ao mesmo tempo.
+3. Em **Grupos**, habilite os grupos que podem receber ofertas e defina horários e intervalo. Os horários usam Brasília. Início igual ao fim permite 24 horas.
+4. Em **Temas e preços**, defina palavras-chave, lojas, faixa de preço e grupos de destino.
+5. Clique **Iniciar** na barra superior. **Pausar** interrompe novas buscas, leituras de produto e envios.
 
-Há dois modos de envio:
+Com a operação ativa, o Offer pesquisa os temas a cada 30 minutos, lê cada produto no navegador, gera o link afiliado e envia aos grupos do tema o que cumpre as regras. Não há aprovação manual.
 
-- **Manual:** confira as ofertas, revise o lote e aprove os destinos. Retome os envios quando estiver pronto.
-- **Automático:** habilite explicitamente os grupos autorizados em **Temas e preços**. O aplicativo agenda uma oferta pendente por grupo, respeitando temas, preços, horários e intervalo. O botão de pausa interrompe os envios nos dois modos.
+Para incluir um produto específico, use **Adicionar por link** na tela Operação: cole o link e escolha o tema. O produto passa pela mesma leitura e pelas mesmas regras do tema; a lista de links mostra se foi para a fila ou por que não será enviado.
 
-Sem o automático habilitado, a inicialização pausa os envios. Com ele habilitado, a configuração e a pausa existentes são preservadas. Computador, aplicativo e navegador precisam permanecer ativos.
-
-Também é possível cadastrar uma oferta manualmente ou capturar um produto do Mercado Livre pela extensão. Ofertas manuais exigem confirmação recente de preço e estoque.
+Instalação nova começa pausada. Ao reiniciar, o aplicativo mantém o estado escolhido. Computador, aplicativo e navegador precisam permanecer ativos.
 
 ## Regras do envio
 
-- Ofertas do navegador precisam de preço, estoque e link afiliado confirmados. A leitura é atualizada antes de enviar.
-- Aumento de preço ou mudança de condição cancela a aprovação. Queda de preço com a mesma condição atualiza a mensagem.
+- Preço, estoque e link afiliado vêm do navegador e são lidos de novo antes de cada envio.
+- O título precisa conter as palavras-chave do tema, a loja precisa estar no tema e o preço dentro da faixa.
+- Aumento de preço ou mudança de condição cancela o agendamento; a oferta é reavaliada com os dados atuais. Queda de preço com a mesma condição atualiza a mensagem.
 - Cada grupo tem horário e intervalo próprios. Não há teto diário de publicações.
 - O mesmo produto e variante só podem se repetir no grupo após 72 horas, salvo queda adicional de 10%.
 - Resultado incerto exige conferir o grupo antes de tentar novamente. Não há repetição automática desse envio.
 
-Acompanhe a fila e o histórico em **Envios**. Mudanças nas regras do grupo cancelam suas aprovações pendentes.
+Acompanhe a fila e o histórico em **Envios**. Mudanças nas regras do grupo cancelam seus envios agendados, que são reavaliados.
+
+O banco recebe uma cópia diária em `data/backup/` (as 7 mais recentes).
 
 ## Verificar e distribuir
 
-Use Node.js 24 ou superior:
+Use Node.js 24 ou superior. `RUNTIME.bat` prefere um Node portátil em `runtime/node` (fora do Git) e depois o do sistema:
 
 ```text
 npm run verify          # extensão, sintaxe, testes e formatação

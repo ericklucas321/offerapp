@@ -1,19 +1,14 @@
-import { RULES, repeatAllowed, publicationWindow, createPublicationWindow } from './rules.mjs';
+import { RULES, repeatAllowed, publicationWindow } from './rules.mjs';
 import { captureStock } from '../shared/capture-contract.mjs';
 import { couponPrice } from './pricing.mjs';
 import { normalizeImageUrl, detectMarketplace, extractProductKey } from './messages.mjs';
 import { checkAutomaticDelivery } from './automatic.mjs';
 
-export function assertEvidenceAtSchedule(offer, at) {
-  if (offer.source !== 'manual') return;
-  const age = Date.parse(at) - Date.parse(offer.verified_at);
-  if (!Number.isFinite(age) || age < 0 || age > RULES.freshnessMs)
-    throw new Error('publication_evidence_expires_before_schedule');
-}
 export function checkOffer(offer, capture, now = Date.now()) {
   if (!offer) return { allowed: false, reason: 'Oferta não encontrada' };
-  if (offer.discarded_at)
-    return { allowed: false, reason: 'Oferta descartada; cadastre uma nova oferta para revisar' };
+  if (offer.source !== 'browser')
+    return { allowed: false, reason: 'Oferta de versão anterior sem leitura pelo navegador' };
+  if (offer.discarded_at) return { allowed: false, reason: 'Oferta descartada' };
   try {
     normalizeImageUrl(offer.marketplace, offer.image_url);
   } catch {
@@ -29,27 +24,22 @@ export function checkOffer(offer, capture, now = Date.now()) {
   } catch {
     return { allowed: false, reason: 'Cupom expirado ou inválido; revise a oferta' };
   }
-  let at = offer.verified_at,
-    stock = offer.stock_status;
-  if (['extension', 'browser'].includes(offer.source)) {
-    if (!capture || capture.stage !== 'product')
-      return { allowed: false, reason: 'Abra o produto e atualize a captura' };
-    if (
-      capture.product_key !== offer.product_key ||
-      capture.variant !== offer.variant ||
-      (capture.product_url !== offer.product_url &&
-        !(
-          offer.source === 'browser' &&
-          detectMarketplace(capture.product_url) === offer.marketplace &&
-          extractProductKey(offer.marketplace, capture.product_url) === offer.product_key
-        ))
-    )
-      return { allowed: false, reason: 'Produto ou variante mudou; revise a oferta' };
-    at = capture.observed_at;
+  if (!capture || capture.stage !== 'product')
+    return { allowed: false, reason: 'Aguardando leitura do produto pelo navegador' };
+  if (
+    capture.product_key !== offer.product_key ||
+    capture.variant !== offer.variant ||
+    (capture.product_url !== offer.product_url &&
+      !(
+        detectMarketplace(capture.product_url) === offer.marketplace &&
+        extractProductKey(offer.marketplace, capture.product_url) === offer.product_key
+      ))
+  )
+    return { allowed: false, reason: 'Produto ou variante mudou' };
+  const at = capture.observed_at,
     stock = captureStock(capture);
-    if (capture.price_cents !== offer.price_cents)
-      return { allowed: false, reason: 'O preço mudou; revise a mensagem antes de aprovar' };
-  }
+  if (capture.price_cents !== offer.price_cents)
+    return { allowed: false, reason: 'O preço mudou; aguardando nova leitura' };
   if (stock !== 'available')
     return {
       allowed: false,
@@ -60,24 +50,13 @@ export function checkOffer(offer, capture, now = Date.now()) {
     return { allowed: false, reason: 'Preço antigo; atualize a captura ou os dados' };
   return { allowed: true, reason: '' };
 }
-export function nextPublicationAt(sent, now = Date.now(), group = {}) {
-  if (!Number.isFinite(now) || sent.some((row) => !Number.isFinite(Date.parse(row.sent_at))))
-    throw new Error('invalid_schedule');
-  const window = createPublicationWindow(sent, group);
-  if (window(now).allowed) return new Date(now).toISOString();
-  const last = sent.reduce((value, row) => Math.max(value, Date.parse(row.sent_at)), 0);
-  const start = Math.max(now, last + (group.interval_minutes ?? 60) * 60000);
-  for (let at = Math.ceil(start / 60000) * 60000; at <= start + 3 * 86400000; at += 60000)
-    if (window(at).allowed) return new Date(at).toISOString();
-  throw new Error('invalid_schedule');
-}
 export class PublicationPolicy {
   constructor({ store, now = Date.now }) {
     Object.assign(this, { store, now });
   }
   ready(offer, destination = null) {
     if (
-      offer?.source === 'browser' &&
+      offer &&
       this.store
         .prepare('SELECT state FROM store_connections WHERE marketplace=?')
         .get(offer.marketplace)?.state !== 'ready'
@@ -120,27 +99,14 @@ export class PublicationPolicy {
     const group = this.store
       .prepare('SELECT * FROM destination_groups WHERE id=?')
       .get(job.delivery_destination);
-    if (
-      !group?.enabled ||
-      (job.group_revision != null &&
-        (!group || !group.enabled || group.revision !== job.group_revision)) ||
-      (job.group_revision == null &&
-        job.delivery_destination !== this.store.setting('whatsapp_group_id'))
-    )
-      return cancel('Grupo de destino mudou; revise e aprove novamente');
-    if (!job.approved_message)
-      return { allowed: false, reason: 'Envio antigo sem aprovação; cancele e revise a oferta' };
+    if (!group?.enabled || group.revision !== job.group_revision)
+      return cancel('Regras do grupo mudaram; o envio será reavaliado');
+    if (job.mode !== 'automatic' || !job.approved_message)
+      return cancel('Envio de versão anterior; não será realizado');
     const offer = this.store.getOffer(job.offer_id),
       meta = JSON.parse(job.approved_metadata || '{}');
-    if (job.mode === 'automatic') {
-      const check = checkAutomaticDelivery(this.store, offer, job.delivery_destination);
-      if (!check.allowed) return cancel(check.reason);
-    }
-    if (
-      meta.defaultDestination !== undefined &&
-      meta.defaultDestination !== this.store.setting('whatsapp_group_id')
-    )
-      return cancel('Grupo de destino mudou; revise e aprove novamente');
+    const automatic = checkAutomaticDelivery(this.store, offer, job.delivery_destination);
+    if (!automatic.allowed) return cancel(automatic.reason);
     if (
       !offer ||
       offer.product_key !== meta.productKey ||
@@ -151,15 +117,14 @@ export class PublicationPolicy {
       offer.note !== meta.note ||
       (meta.image !== undefined && offer.image_url !== meta.image)
     )
-      return cancel('Oferta mudou após aprovação; revise novamente');
+      return cancel('Oferta mudou depois do agendamento; será reavaliada');
     try {
       couponPrice(offer.price_cents, offer.coupon, JSON.parse(offer.coupon_rules || 'null'));
     } catch {
-      return cancel('Cupom expirado ou inválido; revise a oferta');
+      return cancel('Cupom expirado ou inválido');
     }
     const capture = this.store.evidenceFor(offer);
     if (
-      ['extension', 'browser'].includes(offer.source) &&
       capture &&
       capture.price_cents <= job.approved_price_cents &&
       capture.price_condition === meta.priceCondition
@@ -171,20 +136,11 @@ export class PublicationPolicy {
       current.price_cents > job.approved_price_cents ||
       (capture && capture.price_cents > job.approved_price_cents)
     )
-      return cancel('Preço aumentou após aprovação; revise novamente');
+      return cancel('Preço aumentou depois do agendamento; será reavaliado');
     if (capture && capture.price_condition !== meta.priceCondition)
-      return cancel('Condição de pagamento mudou; revise novamente');
+      return cancel('Condição de pagamento mudou; será reavaliada');
     const ready = this.ready(current, job.delivery_destination);
-    if (!ready.allowed) {
-      if (current.source === 'manual') {
-        const at = current.verified_at;
-        if (!Number.isFinite(Date.parse(at)) || this.now() - Date.parse(at) > RULES.freshnessMs)
-          return cancel(
-            'Confirmação de preço e estoque expirou; confira a oferta e aprove novamente',
-          );
-      }
-      return ready;
-    }
+    if (!ready.allowed) return ready;
     return publicationWindow(
       this.store.sentDeliveries(job.delivery_destination),
       this.now(),

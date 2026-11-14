@@ -5,8 +5,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { captureStock } from '../shared/capture-contract.mjs';
 import { localClock } from '../domain/rules.mjs';
 import { migrate } from './migrations.mjs';
-import { migratePlatform } from './platform-schema.mjs';
-import { couponPrice, scoreOffer } from '../domain/pricing.mjs';
+import { migratePlatform, migrateOperation } from './platform-schema.mjs';
+import { couponPrice } from '../domain/pricing.mjs';
 import { normalizeOfferInput, formatOfferMessage } from '../domain/messages.mjs';
 
 function isoNow() {
@@ -22,8 +22,7 @@ function offerFingerprint(marketplace, productKey, variant, price, final, coupon
 }
 
 export class Store {
-  constructor({ dataDir = './data', dbName = 'offers.sqlite', scoreWeights = {} } = {}) {
-    this.scoreWeights = scoreWeights;
+  constructor({ dataDir = './data', dbName = 'offers.sqlite' } = {}) {
     this.statements = new Map();
     this.dataDir = path.resolve(dataDir);
     fs.mkdirSync(this.dataDir, { recursive: true });
@@ -38,6 +37,7 @@ export class Store {
   migrate() {
     migrate(this.db);
     migratePlatform(this.db);
+    migrateOperation(this.db);
   }
 
   prepare(sql) {
@@ -49,9 +49,19 @@ export class Store {
     return statement;
   }
 
-  // Missing setting means paused: a fresh or partially migrated database never sends.
+  // The single Start/Pause control. Missing setting means paused: a fresh database never sends.
+  operationActive() {
+    return this.setting('operation_active', 'false') === 'true';
+  }
+
   publicationPaused() {
-    return this.setting('publication_paused', 'true') !== 'false';
+    return !this.operationActive();
+  }
+
+  setOperation(active) {
+    if (typeof active !== 'boolean') throw new Error('invalid_request');
+    this.setSetting('operation_active', String(active));
+    this.event('operation_changed', null, { active });
   }
 
   close() {
@@ -122,87 +132,6 @@ export class Store {
     this.event('delivery_cancelled', row.offer_id, { deliveryId: row.id });
     return this.prepare('SELECT * FROM deliveries WHERE id=?').get(row.id);
   }
-  editableInput(id) {
-    const offer = this.getOffer(id);
-    if (!offer) throw new Error('offer_not_found');
-    return {
-      productUrl: offer.product_url,
-      affiliateUrl: offer.affiliate_url,
-      affiliateConfirmed: true,
-      title: offer.title,
-      price: offer.price_cents / 100,
-      oldPrice: offer.old_price_cents == null ? null : offer.old_price_cents / 100,
-      coupon: offer.coupon,
-      couponRules: JSON.parse(offer.coupon_rules || 'null'),
-      note: offer.note,
-      imageUrl: offer.image_url,
-      variant: offer.variant,
-    };
-  }
-  editOffer(id, changes, env = process.env) {
-    const offer = this.getOffer(id);
-    if (!offer) throw new Error('offer_not_found');
-    if (
-      offer.published_at ||
-      this.prepare(
-        "SELECT id FROM deliveries WHERE offer_id=? AND state IN ('queued','sending','sent','uncertain')",
-      ).get(offer.id)
-    )
-      throw new Error('offer_not_editable');
-    const normalized = normalizeOfferInput({ ...this.editableInput(id), ...changes }, env);
-    if (
-      normalized.productKey !== offer.product_key ||
-      normalized.affiliateUrl !== offer.affiliate_url
-    )
-      throw new Error('offer_identity_locked');
-    const coupon = couponPrice(normalized.priceCents, normalized.coupon, normalized.couponRules);
-    const fingerprint = offerFingerprint(
-      normalized.marketplace,
-      normalized.productKey,
-      normalized.variant,
-      normalized.priceCents,
-      coupon.final,
-      normalized.coupon,
-      normalized.couponRules,
-    );
-    if (
-      this.prepare('SELECT id FROM offers WHERE fingerprint=? AND id!=? AND created_at>=?').get(
-        fingerprint,
-        offer.id,
-        new Date(Date.now() - 72 * 3600000).toISOString(),
-      )
-    )
-      throw new Error('duplicate_offer');
-    this.prepare(
-      "UPDATE offers SET title=?,price_cents=?,old_price_cents=?,coupon=?,coupon_rules=?,coupon_condition=?,final_price_cents=?,note=?,image_url=?,variant=?,fingerprint=?,status='ready',last_error=NULL WHERE id=?",
-    ).run(
-      normalized.title,
-      normalized.priceCents,
-      normalized.oldPriceCents,
-      normalized.coupon,
-      JSON.stringify(normalized.couponRules),
-      coupon.condition,
-      coupon.final,
-      normalized.note,
-      normalized.imageUrl,
-      normalized.variant,
-      fingerprint,
-      offer.id,
-    );
-    normalized.finalPriceCents = coupon.final;
-    const evaluation = scoreOffer(
-      normalized,
-      this.history(normalized.marketplace, normalized.productKey, normalized.variant),
-      this.scoreWeights,
-    );
-    this.prepare('UPDATE offers SET score=?,score_detail=? WHERE id=?').run(
-      evaluation.score,
-      JSON.stringify(evaluation),
-      offer.id,
-    );
-    this.event('offer_edited', offer.id);
-    return this.getOffer(offer.id);
-  }
   markUncertain(id, offerId) {
     this.prepare(
       "UPDATE deliveries SET state='uncertain',last_error='Resultado do envio incerto; confira o grupo antes de reenviar.' WHERE id=?",
@@ -217,12 +146,6 @@ export class Store {
       "UPDATE deliveries SET next_attempt_at=?,last_error=? WHERE id=? AND state='queued'",
     ).run(new Date(Date.now() + delay).toISOString(), reason, id);
   }
-  history(marketplace, productKey, variant = '') {
-    return this.prepare(
-      'SELECT COUNT(*) AS count, MIN(price_cents) AS minimum_cents, AVG(price_cents) AS average_cents FROM price_history WHERE marketplace=? AND product_key=? AND variant=?',
-    ).get(marketplace, productKey, variant);
-  }
-
   retryUncertain(id, confirmedNotSent) {
     if (confirmedNotSent !== true) throw new Error('delivery_confirmation_required');
     this.prepare(
@@ -245,18 +168,6 @@ export class Store {
     ).run(key, String(value));
   }
 
-  saveDestination(id, name) {
-    this.transaction(() => {
-      this.setSetting('whatsapp_group_id', id);
-      this.setSetting('whatsapp_group_name', name);
-      this.prepare(
-        'INSERT INTO destination_groups(id,name) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name',
-      ).run(id, name);
-      this.event('destination_saved', null, { destination: id });
-    });
-    return { id: this.setting('whatsapp_group_id'), name: this.setting('whatsapp_group_name') };
-  }
-
   event(kind, offerId, detail = {}) {
     this.prepare('INSERT INTO events(created_at,kind,offer_id,detail) VALUES(?,?,?,?)').run(
       isoNow(),
@@ -266,12 +177,9 @@ export class Store {
     );
   }
 
-  createOffer(input, { env = process.env, dedupHours = 72, deduplicate = true } = {}) {
+  createOffer(input, { env = process.env } = {}) {
     const offer = normalizeOfferInput(input, env);
     const coupon = couponPrice(offer.priceCents, offer.coupon, offer.couponRules);
-    offer.finalPriceCents = coupon.final;
-    const history = this.history(offer.marketplace, offer.productKey, offer.variant);
-    const evaluation = scoreOffer(offer, history, this.scoreWeights);
     const fingerprint = offerFingerprint(
       offer.marketplace,
       offer.productKey,
@@ -281,57 +189,30 @@ export class Store {
       offer.coupon,
       offer.couponRules,
     );
-    const now = isoNow();
-    const ownTransaction = !this.db.isTransaction;
-    if (ownTransaction) this.db.exec('BEGIN IMMEDIATE');
-    try {
-      this.prepare(
-        'INSERT INTO price_history(observed_at,marketplace,product_key,variant,price_cents) VALUES(?,?,?,?,?)',
-      ).run(now, offer.marketplace, offer.productKey, offer.variant, offer.priceCents);
-      const since = new Date(Date.now() - dedupHours * 3600_000).toISOString();
-      const duplicate =
-        deduplicate &&
-        this.prepare(
-          'SELECT id, created_at FROM offers WHERE fingerprint=? AND created_at>=? ORDER BY id DESC LIMIT 1',
-        ).get(fingerprint, since);
-      if (duplicate) {
-        this.event('duplicate_observed', duplicate.id);
-        if (ownTransaction) this.db.exec('COMMIT');
-        const err = new Error('duplicate_offer');
-        err.meta = duplicate;
-        throw err;
-      }
-      const r = this.prepare(
-        `INSERT INTO offers(created_at,marketplace,product_key,product_url,affiliate_url,affiliate_validation,title,price_cents,old_price_cents,coupon,note,image_url,fingerprint,variant,final_price_cents,coupon_rules,coupon_condition,score,score_detail) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      ).run(
-        now,
-        offer.marketplace,
-        offer.productKey,
-        offer.productUrl,
-        offer.affiliateUrl,
-        offer.affiliateValidation,
-        offer.title,
-        offer.priceCents,
-        offer.oldPriceCents,
-        offer.coupon,
-        offer.note,
-        offer.imageUrl,
-        fingerprint,
-        offer.variant,
-        coupon.final,
-        JSON.stringify(offer.couponRules),
-        coupon.condition,
-        evaluation.score,
-        JSON.stringify(evaluation),
-      );
-      const id = Number(r.lastInsertRowid);
-      this.event('offer_created', id, { evaluation, validation: offer.affiliateValidation });
-      if (ownTransaction) this.db.exec('COMMIT');
-      return this.getOffer(id);
-    } catch (e) {
-      if (ownTransaction && this.db.isTransaction) this.db.exec('ROLLBACK');
-      throw e;
-    }
+    const r = this.prepare(
+      `INSERT INTO offers(created_at,marketplace,product_key,product_url,affiliate_url,affiliate_validation,title,price_cents,old_price_cents,coupon,note,image_url,fingerprint,variant,final_price_cents,coupon_rules,coupon_condition) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ).run(
+      isoNow(),
+      offer.marketplace,
+      offer.productKey,
+      offer.productUrl,
+      offer.affiliateUrl,
+      offer.affiliateValidation,
+      offer.title,
+      offer.priceCents,
+      offer.oldPriceCents,
+      offer.coupon,
+      offer.note,
+      offer.imageUrl,
+      fingerprint,
+      offer.variant,
+      coupon.final,
+      JSON.stringify(offer.couponRules),
+      coupon.condition,
+    );
+    const id = Number(r.lastInsertRowid);
+    this.event('offer_created', id, { validation: offer.affiliateValidation });
+    return this.getOffer(id);
   }
 
   getOffer(id) {
@@ -344,11 +225,8 @@ export class Store {
     );
   }
 
-  enqueue(offerId, destination, { mode = 'manual', scheduledAt = isoNow() } = {}) {
-    if (
-      !['manual', 'automatic', 'approved', 'pilot'].includes(mode) ||
-      !Number.isFinite(Date.parse(scheduledAt))
-    )
+  enqueue(offerId, destination, { mode = 'automatic', scheduledAt = isoNow() } = {}) {
+    if (mode !== 'automatic' || !Number.isFinite(Date.parse(scheduledAt)))
       throw new Error('invalid_schedule');
     scheduledAt = new Date(scheduledAt).toISOString();
     if (!destination || typeof destination !== 'string')
@@ -401,77 +279,19 @@ export class Store {
       id,
     );
   }
-  setOfferEvidence(
-    id,
-    { source = 'manual', captureId = null, verifiedAt = '', stockStatus = 'unknown' },
-  ) {
-    this.prepare(
-      'UPDATE offers SET source=?,capture_id=?,verified_at=?,stock_status=? WHERE id=?',
-    ).run(source, captureId, verifiedAt, stockStatus, id);
+  setOfferEvidence(id, { verifiedAt = '', stockStatus = 'unknown' }) {
+    this.prepare("UPDATE offers SET source='browser',verified_at=?,stock_status=? WHERE id=?").run(
+      verifiedAt,
+      stockStatus,
+      id,
+    );
     return this.getOffer(id);
   }
   evidenceFor(offer) {
-    if (offer?.source === 'browser')
-      return this.prepare(
-        "SELECT *,CASE WHEN stock_status='available' THEN 1 ELSE 0 END AS available FROM platform_observations WHERE marketplace=? AND product_key=? AND variant=?",
-      ).get(offer.marketplace, offer.product_key, offer.variant);
-    return this.capture(offer?.capture_id);
-  }
-  capture(id) {
-    return this.prepare('SELECT * FROM browser_import_drafts WHERE id=?').get(Number(id));
-  }
-  captures(limit = 200) {
+    if (offer?.source !== 'browser') return undefined;
     return this.prepare(
-      'SELECT * FROM browser_import_drafts ORDER BY observed_at DESC,id DESC LIMIT ?',
-    ).all(limit === null ? -1 : limit);
-  }
-  importCaptures(items) {
-    this.transaction(() => {
-      for (const item of items) this.saveCapture(item);
-      this.event('capture_imported', null, { count: items.length });
-    });
-  }
-  saveCapture(i) {
-    const old = this.prepare(
-      'SELECT * FROM browser_import_drafts WHERE product_key=? AND variant=?',
-    ).get(i.productKey, i.variant);
-    if (
-      old &&
-      (Date.parse(old.observed_at) > Date.parse(i.observedAt) ||
-        (old.stage === 'product' && i.stage === 'card'))
-    )
-      return old;
-    this.prepare(
-      `INSERT INTO browser_import_drafts(product_key,variant,title,product_url,image_url,price_cents,available,price_condition,stage,observed_at,stock_status) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(product_key,variant) DO UPDATE SET title=excluded.title,product_url=excluded.product_url,image_url=excluded.image_url,price_cents=excluded.price_cents,available=excluded.available,price_condition=excluded.price_condition,stage=excluded.stage,observed_at=excluded.observed_at,stock_status=excluded.stock_status`,
-    ).run(
-      i.productKey,
-      i.variant,
-      i.title,
-      i.productUrl,
-      i.imageUrl,
-      i.priceCents,
-      Number(i.available),
-      i.priceCondition,
-      i.stage,
-      i.observedAt,
-      i.stockStatus,
-    );
-    const saved = this.prepare(
-      'SELECT * FROM browser_import_drafts WHERE product_key=? AND variant=?',
-    ).get(i.productKey, i.variant);
-    if (saved.offer_id)
-      this.prepare(
-        "UPDATE deliveries SET next_attempt_at=CASE WHEN scheduled_at>? THEN scheduled_at ELSE ? END WHERE offer_id=? AND state='queued'",
-      ).run(isoNow(), isoNow(), saved.offer_id);
-    return saved;
-  }
-  bindCapture(id, offerId) {
-    this.prepare('UPDATE browser_import_drafts SET offer_id=? WHERE id=?').run(offerId, id);
-  }
-  approvals(id) {
-    return this.prepare('SELECT * FROM deliveries WHERE offer_id=? ORDER BY id DESC LIMIT 1').get(
-      id,
-    );
+      "SELECT *,CASE WHEN stock_status='available' THEN 1 ELSE 0 END AS available FROM platform_observations WHERE marketplace=? AND product_key=? AND variant=?",
+    ).get(offer.marketplace, offer.product_key, offer.variant);
   }
   approveDelivery(id, offer) {
     this.prepare(
@@ -488,7 +308,6 @@ export class Store {
         note: offer.note,
         image: offer.image_url,
         priceCondition: this.evidenceFor(offer)?.price_condition || '',
-        captureId: offer.capture_id,
       }),
       id,
     );
@@ -518,11 +337,6 @@ export class Store {
       id,
     );
     return this.getOffer(id);
-  }
-  deliveryDetails() {
-    return this.prepare(
-      `SELECT d.*,o.title,o.product_key,o.price_cents FROM deliveries d JOIN offers o ON o.id=d.offer_id ORDER BY d.id DESC LIMIT 200`,
-    ).all();
   }
   deliveryPage({ filter = 'all', destination = null, before = null, limit = 50 } = {}) {
     const states = {

@@ -3,43 +3,18 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Store } from '../src/infrastructure/repository.mjs';
-import { Offers } from '../src/application/offers.mjs';
-import { PublicationPolicy, nextPublicationAt } from '../src/domain/publication.mjs';
-import { publicationWindow } from '../src/domain/rules.mjs';
-import { Platform } from '../src/application/platform.mjs';
-import { createQueueWorker } from '../src/jobs/queue.mjs';
 import { DatabaseSync } from 'node:sqlite';
+import { Store } from '../src/infrastructure/repository.mjs';
+import { publicationWindow } from '../src/domain/rules.mjs';
+import { createQueueWorker } from '../src/jobs/queue.mjs';
+import { fixture, GROUPS } from './helpers.mjs';
 
-const NOW = Date.parse('2026-10-05T15:00:00Z');
-const GROUPS = [
-  { id: '123@g.us', name: 'Casa' },
-  { id: '456@g.us', name: 'Achadinhos' },
-];
-function fixture(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'offer-platform-'));
-  const store = new Store({ dataDir: dir });
-  t.after(() => store.close());
-  store.saveDestination(GROUPS[0].id, GROUPS[0].name);
-  store.setSetting('publication_paused', 'false');
-  const policy = new PublicationPolicy({ store, now: () => NOW }),
-    offers = new Offers({ store, policy, now: () => NOW }),
-    platform = new Platform({ store, offers, policy, now: () => NOW });
-  platform.saveGroup({ id: '456@g.us' }, GROUPS);
-  const create = (n = 1) =>
-    offers.manual({
-      title: `Cafeteira ${n}`,
-      price: 100,
-      productUrl: `https://produto.mercadolivre.com.br/MLB-${123456780 + n}-fixture`,
-      affiliateUrl: `https://meli.la/test${n}`,
-      affiliateConfirmed: true,
-      availableConfirmed: true,
-    });
-  return { store, policy, offers, platform, create };
-}
-const selection = (offer, groupIds = ['123@g.us', '456@g.us']) => [{ offerId: offer.id, groupIds }];
+const NOW = Date.parse('2026-11-02T15:00:00Z');
+const url = 'https://produto.mercadolivre.com.br/MLB-123456789-cafeteira';
+const bothGroups = (store) =>
+  store.prepare(`UPDATE topics SET group_ids='["123@g.us","456@g.us"]'`).run();
 
-test('migração preserva tabela de lotes arquivada sem colisão com os novos lotes', (t) => {
+test('migração preserva tabela de lotes arquivada sem colisão com as tabelas novas', (t) => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'offer-legacy-batches-'));
   const legacy = new DatabaseSync(path.join(dataDir, 'offers.sqlite'));
   legacy.exec(
@@ -52,62 +27,22 @@ test('migração preserva tabela de lotes arquivada sem colisão com os novos lo
   assert.equal(store.db.prepare('SELECT count(*) AS n FROM platform_review_batches').get().n, 0);
 });
 
-test('migração preserva destino antigo e grupos, temas e lotes sobrevivem ao reinício', (t) => {
-  const { store, platform, create } = fixture(t);
-  platform.saveTopic({
-    name: 'Cozinha',
-    keywords: ['cafeteira'],
-    stores: ['mercadolivre'],
-    groupIds: ['123@g.us'],
-    maxCents: 20000,
-  });
-  const batch = platform.batchPreview(selection(create()));
-  platform.approveBatch({ ...batch, confirmed: true });
+test('grupos, temas e envios sobrevivem ao reinício', (t) => {
+  const { store, platform, product } = fixture(t);
+  bothGroups(store);
+  product();
+  platform.automation.tick();
   const reopened = new Store({ dataDir: store.dataDir });
-  t.after(() => reopened.close());
-  assert.equal(reopened.db.prepare('SELECT count(*) AS n FROM destination_groups').get().n, 2);
-  assert.equal(reopened.db.prepare('SELECT count(*) AS n FROM topics').get().n, 1);
-  assert.equal(
-    reopened.db
-      .prepare('SELECT count(*) AS n FROM platform_review_batches WHERE completed_at IS NOT NULL')
-      .get().n,
-    1,
-  );
-  assert.equal(reopened.listDeliveries().length, 2);
-  assert.equal(reopened.db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
-});
-test('aprovação de lote é idempotente e organiza entregas independentes por grupo', (t) => {
-  const { store, platform, create } = fixture(t),
-    a = create(1),
-    b = create(2);
-  platform.saveGroup({ id: '123@g.us', intervalMinutes: 15 }, GROUPS);
-  platform.saveGroup({ id: '456@g.us', intervalMinutes: 10 }, GROUPS);
-  const batch = platform.batchPreview([...selection(a), ...selection(b)]);
-  const result = platform.approveBatch({ ...batch, confirmed: true });
-  assert.deepEqual(platform.approveBatch({ ...batch, confirmed: true }), result);
-  assert.equal(store.listDeliveries().length, 4);
-  const rows = store.listDeliveries().sort((a, b) => a.id - b.id);
-  assert.equal(rows[0].scheduled_at, new Date(NOW).toISOString());
-  assert.equal(rows[1].scheduled_at, new Date(NOW).toISOString());
-  assert.equal(rows[2].scheduled_at, new Date(NOW + 15 * 60000).toISOString());
-  assert.equal(rows[3].scheduled_at, new Date(NOW + 10 * 60000).toISOString());
-});
-test('mudança de mensagem ou regra após prévia invalida todo o lote sem entregas parciais', (t) => {
-  for (const kind of ['message', 'group']) {
-    const { store, platform, create } = fixture(t),
-      a = create(1),
-      b = create(2),
-      batch = platform.batchPreview([...selection(a), ...selection(b)]);
-    if (kind === 'message')
-      store.db.prepare("UPDATE offers SET title='Outro título' WHERE id=?").run(b.id);
-    else platform.saveGroup({ id: '456@g.us', intervalMinutes: 7 }, GROUPS);
-    assert.throws(
-      () => platform.approveBatch({ ...batch, confirmed: true }),
-      /publication_review_changed/,
-    );
-    assert.equal(store.listDeliveries().length, 0);
+  try {
+    assert.equal(reopened.db.prepare('SELECT count(*) AS n FROM destination_groups').get().n, 2);
+    assert.equal(reopened.db.prepare('SELECT count(*) AS n FROM topics').get().n, 1);
+    assert.equal(reopened.listDeliveries().length, 2);
+    assert.equal(reopened.db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+  } finally {
+    reopened.close();
   }
 });
+
 test('sem teto diário, janelas e intervalos são próprios do grupo, inclusive janela noturna', () => {
   const sent = Array.from({ length: 100 }, () => ({
     sent_at: new Date(NOW - 3600001).toISOString(),
@@ -126,45 +61,31 @@ test('sem teto diário, janelas e intervalos são próprios do grupo, inclusive 
     }).allowed,
     true,
   );
-  assert.equal(
-    nextPublicationAt([], Date.parse('2026-10-05T14:00:00Z'), {
-      start_minute: 720,
-      end_minute: 780,
-    }),
-    '2026-10-05T15:00:00.000Z',
-  );
 });
+
 test('envio confirmado em um grupo não bloqueia o mesmo produto em outro', async (t) => {
-  const { store, platform, create } = fixture(t),
-    offer = create(),
-    batch = platform.batchPreview(selection(offer));
-  platform.approveBatch({ ...batch, confirmed: true });
+  const { store, platform, policy, product } = fixture(t);
+  bothGroups(store);
+  product();
+  platform.automation.tick();
+  store
+    .prepare("UPDATE deliveries SET scheduled_at='2020-01-01',next_attempt_at='2020-01-01'")
+    .run();
   let sends = 0;
   const worker = createQueueWorker({
     store,
     publisher: { send: async () => sends++ },
-    preflight: (job) => platform.preflight(job),
+    preflight: (job) => policy.preflight(job),
   });
   await worker.tick();
   await worker.tick();
   assert.equal(sends, 2);
   assert.equal(store.queueStats().sent, 2);
 });
-test('descartar persiste e oferta com envio pendente não pode ser descartada', (t) => {
-  const { platform, create } = fixture(t),
-    a = create(1),
-    b = create(2);
-  platform.discard({ offerId: a.id });
-  assert.equal(
-    platform.reviewItems().some((i) => i.id === a.id),
-    false,
-  );
-  const batch = platform.batchPreview(selection(b));
-  platform.approveBatch({ ...batch, confirmed: true });
-  assert.throws(() => platform.discard({ offerId: b.id }), /offer_not_editable/);
-});
-test('conexões iniciam indisponíveis; ponte exige token e coleta não cria publicações', (t) => {
-  const { store, platform } = fixture(t);
+
+test('conexões iniciam indisponíveis; ponte exige token e validação não cria publicações', (t) => {
+  const { store, platform, observation } = fixture(t);
+  store.prepare("UPDATE store_connections SET state='unconfigured'").run();
   assert.equal(
     platform.status().connections.every((c) => c.state === 'unconfigured'),
     true,
@@ -172,51 +93,23 @@ test('conexões iniciam indisponíveis; ponte exige token e coleta não cria pub
   const { token } = platform.pair('a'.repeat(32));
   assert.equal(platform.authenticate(token), true);
   assert.equal(platform.authenticate('b'.repeat(64)), false);
-  const id = platform.validateConnection(
-    'mercadolivre',
-    'https://produto.mercadolivre.com.br/MLB-123456789-test',
-  );
+  const id = platform.validateConnection('mercadolivre', url);
   assert.equal(platform.claimJob().id, id);
-  platform.completeJob(id, {
-    observation: {
-      productUrl: 'https://produto.mercadolivre.com.br/MLB-123456789-test',
-      title: 'Cafeteira',
-      priceCents: 10000,
-      stockStatus: 'available',
-      priceCondition: 'Preço à vista anunciado',
-      observedAt: new Date(NOW).toISOString(),
-      affiliateUrl: 'https://meli.la/observed',
-      affiliateObserved: true,
-    },
-  });
+  platform.completeJob(id, { observation: observation(url) });
   assert.equal(
     platform.status().connections.find((c) => c.marketplace === 'mercadolivre').state,
     'ready',
   );
   assert.equal(store.listDeliveries().length, 0);
-  assert.equal(platform.reviewItems()[0].ready, true);
 });
+
 test('validação inconclusiva não habilita loja; falha suspende só a loja afetada', (t) => {
-  const { platform, store } = fixture(t);
-  const id = platform.validateConnection(
-    'mercadolivre',
-    'https://produto.mercadolivre.com.br/MLB-123456789-test',
-  );
+  const { platform, store, observation } = fixture(t);
+  store.prepare("UPDATE store_connections SET state='unconfigured'").run();
+  const id = platform.validateConnection('mercadolivre', url);
   platform.claimJob();
   assert.throws(
-    () =>
-      platform.completeJob(id, {
-        observation: {
-          productUrl: 'https://produto.mercadolivre.com.br/MLB-123456789-test',
-          title: 'Produto',
-          priceCents: 10000,
-          stockStatus: 'unknown',
-          priceCondition: 'À vista',
-          observedAt: new Date(NOW).toISOString(),
-          affiliateUrl: 'https://meli.la/no-stock',
-          affiliateObserved: true,
-        },
-      }),
+    () => platform.completeJob(id, { observation: observation(url, { stockStatus: 'unknown' }) }),
     /stock_confirmation_required/,
   );
   platform.completeJob(id, { error: 'Verificação necessária' });
@@ -230,9 +123,11 @@ test('validação inconclusiva não habilita loja; falha suspende só a loja afe
   );
   assert.equal(store.listOffers().length, 0);
 });
+
 test('busca obedece temas, não se sobrepõe e gera trabalhos sem publicar', (t) => {
   const { platform, store } = fixture(t);
   platform.saveTopic({
+    id: 1,
     name: 'Casa',
     keywords: ['cafeteira', 'panela'],
     stores: ['mercadolivre', 'amazon'],
@@ -240,10 +135,6 @@ test('busca obedece temas, não se sobrepõe e gera trabalhos sem publicar', (t)
     minCents: 1000,
     maxCents: 30000,
   });
-  store.db
-    .prepare("UPDATE store_connections SET state='ready' WHERE marketplace='mercadolivre'")
-    .run();
-  store.setSetting('search_enabled', 'true');
   platform.tick();
   platform.tick(true);
   assert.equal(
@@ -253,16 +144,15 @@ test('busca obedece temas, não se sobrepõe e gera trabalhos sem publicar', (t)
   assert.equal(store.listDeliveries().length, 0);
 });
 
+test('operação pausada não inicia busca', (t) => {
+  const { platform, store } = fixture(t);
+  store.setOperation(false);
+  platform.tick(true);
+  assert.equal(store.db.prepare('SELECT count(*) AS n FROM browser_jobs').get().n, 0);
+});
+
 test('busca bloqueada não inventa data de pesquisa e informa a loja que exige atenção', (t) => {
   const { platform, store } = fixture(t);
-  platform.saveTopic({
-    name: 'Casa',
-    keywords: ['cafeteira'],
-    stores: ['mercadolivre'],
-    groupIds: ['123@g.us'],
-    maxCents: 30000,
-  });
-  store.setSetting('search_enabled', 'true');
   store
     .prepare(
       "UPDATE store_connections SET state='attention',last_error='Verificação necessária' WHERE marketplace='mercadolivre'",
@@ -274,18 +164,15 @@ test('busca bloqueada não inventa data de pesquisa e informa a loja que exige a
 });
 
 test('falha transitória de busca mantém a loja e as outras pesquisas habilitadas', (t) => {
-  const { platform, store } = fixture(t);
+  const { platform } = fixture(t);
   platform.saveTopic({
+    id: 1,
     name: 'Casa',
     keywords: ['cafeteira', 'mesa'],
     stores: ['mercadolivre'],
     groupIds: ['123@g.us'],
     maxCents: 30000,
   });
-  store.setSetting('search_enabled', 'true');
-  store
-    .prepare("UPDATE store_connections SET state='ready' WHERE marketplace='mercadolivre'")
-    .run();
   platform.tick();
   const job = platform.claimJob();
   platform.completeJob(job.id, { error: 'Resultados não carregaram', code: 'search_read_failed' });
@@ -297,14 +184,8 @@ test('falha transitória de busca mantém a loja e as outras pesquisas habilitad
 });
 
 test('preço ambíguo em um produto não suspende as outras leituras da loja', (t) => {
-  const { platform, store } = fixture(t);
-  store.setSetting('search_enabled', 'true');
-  store
-    .prepare("UPDATE store_connections SET state='ready' WHERE marketplace='mercadolivre'")
-    .run();
-  platform.addJob('mercadolivre', 'product', {
-    productUrl: 'https://produto.mercadolivre.com.br/MLB-123456789-teste',
-  });
+  const { platform } = fixture(t);
+  platform.addJob('mercadolivre', 'product', { productUrl: url });
   platform.addJob('mercadolivre', 'product', {
     productUrl: 'https://produto.mercadolivre.com.br/MLB-987654321-teste',
   });
@@ -316,31 +197,18 @@ test('preço ambíguo em um produto não suspende as outras leituras da loja', (
   );
   assert.equal(platform.claimJob().kind, 'product');
 });
-test('oferta de navegador exige atualização antes do transporte e só então chega à política', async (t) => {
-  const { platform, store, policy } = fixture(t);
-  const observation = {
-    productUrl: 'https://produto.mercadolivre.com.br/MLB-123456789-test',
-    title: 'Produto',
-    priceCents: 10000,
-    stockStatus: 'available',
-    priceCondition: 'À vista',
-    observedAt: new Date(NOW).toISOString(),
-    affiliateUrl: 'https://meli.la/auto',
-    affiliateObserved: true,
-  };
-  const id = platform.validateConnection('mercadolivre', observation.productUrl);
-  platform.claimJob();
-  platform.completeJob(id, { observation });
-  const offer = store.listOffers()[0],
-    batch = platform.batchPreview(selection(offer));
-  platform.approveBatch({ ...batch, confirmed: true });
+
+test('oferta exige atualização pelo navegador antes do transporte e só então chega à política', async (t) => {
+  const { platform, store, policy, product, observation } = fixture(t);
+  const offer = product({}, { productUrl: url });
+  platform.automation.tick();
   let job = store.nextDelivery();
   let checked = await platform.preflight(job);
   assert.equal(checked.allowed, false);
   assert.match(checked.reason, /Atualizando/);
   const refresh = platform.claimJob();
   assert.equal(refresh.kind, 'refresh');
-  platform.completeJob(refresh.id, { observation: { ...observation, priceCents: 9000 } });
+  platform.completeJob(refresh.id, { observation: observation(url, { priceCents: 9000 }) });
   job = store.nextDelivery();
   checked = await platform.preflight(job);
   assert.equal(checked.allowed, true);
@@ -348,57 +216,44 @@ test('oferta de navegador exige atualização antes do transporte e só então c
   assert.equal(policy.ready(store.getOffer(offer.id), '123@g.us').allowed, true);
 });
 
-test('aumento ou condição diferente cancela aprovações e devolve o preço atual para nova revisão', (t) => {
-  for (const change of [{ priceCents: 11000 }, { priceCondition: 'Pix' }]) {
-    const { platform, store } = fixture(t);
-    const observation = {
-      productUrl: 'https://produto.mercadolivre.com.br/MLB-123456789-test',
-      title: 'Produto',
-      priceCents: 10000,
-      stockStatus: 'available',
-      priceCondition: 'À vista',
-      observedAt: new Date(NOW).toISOString(),
-      affiliateUrl: 'https://meli.la/auto',
-      affiliateObserved: true,
-    };
-    const id = platform.validateConnection('mercadolivre', observation.productUrl);
-    platform.claimJob();
-    platform.completeJob(id, { observation });
-    const offer = store.listOffers()[0],
-      batch = platform.batchPreview(selection(offer));
-    platform.approveBatch({ ...batch, confirmed: true });
+test('aumento ou condição diferente cancela o agendamento e a oferta volta à avaliação com o preço atual', (t) => {
+  for (const change of [{ priceCents: 11000 }, { priceCondition: 'Boleto' }]) {
+    const { platform, store, product, observation } = fixture(t);
+    product({}, { productUrl: url });
+    platform.automation.tick();
     const delivery = store.listDeliveries()[0];
     const refreshId = platform.addJob(
       'mercadolivre',
       'refresh',
-      { productUrl: observation.productUrl },
+      { productUrl: url },
       { deliveryId: delivery.id },
     );
     platform.claimJob();
-    platform.completeJob(refreshId, { observation: { ...observation, ...change } });
-    assert.equal(
-      store.listDeliveries().every((d) => d.state === 'cancelled'),
-      true,
-    );
-    const item = platform.reviewItems().find((i) => i.id === offer.id);
-    assert.equal(item.ready, true);
-    assert.equal(item.priceCents, change.priceCents || 10000);
-    if (change.priceCondition) assert.match(item.message, /Pix/);
+    platform.completeJob(refreshId, { observation: observation(url, change) });
+    assert.equal(store.listDeliveries()[0].state, 'cancelled');
+    platform.automation.tick();
+    const queued = store.listDeliveries().find((d) => d.state === 'queued');
+    assert.ok(queued);
+    assert.equal(queued.approved_price_cents, change.priceCents || 10000);
+    if (change.priceCondition) assert.match(queued.approved_message, /boleto/i);
   }
 });
-test('alterar regras cancela apenas a fila do grupo afetado; salvar sem mudanças preserva aprovação', (t) => {
-  const { platform, store, create } = fixture(t),
-    batch = platform.batchPreview(selection(create()));
-  platform.approveBatch({ ...batch, confirmed: true });
-  platform.saveGroup({ id: '123@g.us' }, GROUPS);
+
+test('alterar regras cancela apenas a fila do grupo afetado; salvar sem mudanças preserva', (t) => {
+  const { platform, store, product } = fixture(t);
+  bothGroups(store);
+  product();
+  platform.automation.tick();
+  platform.saveGroup({ id: '123@g.us', intervalMinutes: 5 }, GROUPS);
   assert.equal(store.queueStats().queued, 2);
   platform.saveGroup({ id: '123@g.us', intervalMinutes: 10 }, GROUPS);
   assert.equal(store.listDeliveries().find((d) => d.destination === '123@g.us').state, 'cancelled');
   assert.equal(store.listDeliveries().find((d) => d.destination === '456@g.us').state, 'queued');
 });
+
 test('preço enviado fica preservado por destino mesmo que a oferta mude depois', (t) => {
-  const { store, create } = fixture(t),
-    offer = create();
+  const { store, product } = fixture(t);
+  const offer = product();
   const delivery = store.enqueue(offer.id, '123@g.us');
   store.markSent(delivery.id, offer.id);
   store.db
@@ -411,7 +266,7 @@ test('preço enviado fica preservado por destino mesmo que a oferta mude depois'
   );
 });
 
-test('Amazon e Shopee usam a mesma revisão, mantendo identidade e vínculo da própria loja', (t) => {
+test('Amazon e Shopee usam o mesmo fluxo, mantendo identidade e vínculo da própria loja', (t) => {
   for (const [marketplace, productUrl, affiliateUrl] of [
     [
       'amazon',
@@ -420,27 +275,22 @@ test('Amazon e Shopee usam a mesma revisão, mantendo identidade e vínculo da p
     ],
     ['shopee', 'https://shopee.com.br/product/123/456', 'https://s.shopee.com.br/fixture'],
   ]) {
-    const { platform, store } = fixture(t),
-      observation = {
-        title: 'Produto de teste',
-        productUrl,
-        affiliateUrl,
-        priceCents: 9990,
-        stockStatus: 'available',
-        priceCondition: 'À vista',
-        observedAt: new Date(NOW).toISOString(),
-        affiliateObserved: true,
-      };
-    const id = platform.validateConnection(marketplace, productUrl);
-    platform.claimJob();
-    platform.completeJob(id, { observation });
-    const item = platform.reviewItems()[0];
-    assert.equal(item.marketplace, marketplace);
-    assert.equal(item.ready, true);
-    platform.approveBatch({
-      ...platform.batchPreview(selection(store.getOffer(item.id))),
-      confirmed: true,
+    const { platform, store, complete } = fixture(t);
+    store.prepare("UPDATE store_connections SET state='ready'").run();
+    platform.saveTopic({
+      id: 1,
+      name: 'Casa',
+      keywords: ['cafeteira'],
+      stores: [marketplace],
+      groupIds: ['123@g.us'],
+      minCents: 100,
+      maxCents: 20000,
     });
-    assert.equal(store.listDeliveries().length, 2);
+    platform.addLink({ productUrl, topicId: 1 });
+    complete({ affiliateUrl });
+    const offer = store.listOffers()[0];
+    assert.equal(offer.marketplace, marketplace);
+    platform.automation.tick();
+    assert.equal(store.listDeliveries().length, 1, marketplace);
   }
 });

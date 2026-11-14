@@ -1,47 +1,14 @@
-import { automaticConfiguration, automaticTopic } from '../domain/automatic.mjs';
+import { automaticTopic } from '../domain/automatic.mjs';
 import { publicationWindow } from '../domain/rules.mjs';
 export class AutomaticPublication {
   constructor({ store, policy, platform, now = Date.now, publisherReady = () => false }) {
     Object.assign(this, { store, policy, platform, now, publisherReady });
   }
-  configure({ enabled, groupIds }) {
-    const groups = this.platform.groups();
-    if (
-      typeof enabled !== 'boolean' ||
-      (enabled &&
-        (!Array.isArray(groupIds) ||
-          !groupIds.length ||
-          groupIds.some((id) => !groups.some((g) => g.id === id && g.enabled))))
-    )
-      throw new Error('invalid_request');
-    const ids = enabled
-      ? [...new Set(groupIds)]
-      : automaticConfiguration(this.store).automaticGroupIds;
-    this.store.transaction(() => {
-      this.store.setSetting('automatic_groups', JSON.stringify(ids));
-      this.store.setSetting('automatic_enabled', String(enabled));
-      for (const delivery of this.store
-        .prepare("SELECT id,destination FROM deliveries WHERE mode='automatic' AND state='queued'")
-        .all())
-        if (!enabled || !ids.includes(delivery.destination))
-          this.store.blockDelivery(delivery.id, 'Envio automático desligado para este grupo');
-      this.store.event('automatic_mode_changed', null, { enabled, groupIds: ids });
-    });
-    return automaticConfiguration(this.store);
-  }
   tick() {
-    const config = automaticConfiguration(this.store);
-    if (
-      !config.automaticEnabled ||
-      this.store.publicationPaused() ||
-      !this.publisherReady() ||
-      !this.platform.bridgeConnected()
-    )
+    if (!this.store.operationActive() || !this.publisherReady() || !this.platform.bridgeConnected())
       return;
     let candidates;
-    for (const group of this.platform
-      .groups()
-      .filter((g) => g.enabled && config.automaticGroupIds.includes(g.id))) {
+    for (const group of this.platform.groups().filter((g) => g.enabled)) {
       if (!publicationWindow(this.store.sentDeliveries(group.id), this.now(), group).allowed)
         continue;
       if (

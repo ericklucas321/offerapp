@@ -1,3 +1,5 @@
+> **Status (14/11/2026):** implementado na versão 6.0.0. Veja ARQUITETURA.md para o fluxo atual.
+
 # Offer: fluxo atual e simplificação proposta
 
 Revisão estática de 02/11/2026. Nesta etapa não foram alterados os fontes do aplicativo, o banco, a configuração ou o processo em execução. Foram examinados os módulos operacionais de `src/`, painel, estilos, extensão, scripts e inicializadores, além das referências e cenários de testes relacionados. Não houve teste de envio real.

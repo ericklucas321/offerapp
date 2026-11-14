@@ -5,7 +5,6 @@ import { fileURLToPath } from 'node:url';
 import { Platform } from './application/platform.mjs';
 import { Store } from './infrastructure/repository.mjs';
 import { WhatsAppPublisher } from './infrastructure/whatsapp.mjs';
-import { Offers } from './application/offers.mjs';
 import { PublicationPolicy } from './domain/publication.mjs';
 import { createQueueWorker } from './jobs/queue.mjs';
 import { createServer } from './http/server.mjs';
@@ -19,12 +18,9 @@ const dataDir = path.resolve(root, process.env.DATA_DIR || 'data');
 const releaseLock = acquireRuntimeLock(dataDir);
 process.on('exit', releaseLock);
 const store = new Store({ dataDir });
-if (store.setting('automatic_enabled', 'false') !== 'true')
-  store.setSetting('publication_paused', 'true');
 const publisher = new WhatsAppPublisher({ dataDir: store.dataDir });
 const policy = new PublicationPolicy({ store });
-const offers = new Offers({ store, policy, env: process.env });
-const platform = new Platform({ store, offers, policy, publisherReady: () => publisher.isReady() });
+const platform = new Platform({ store, policy, publisherReady: () => publisher.isReady() });
 const worker = createQueueWorker({
   store,
   publisher,
@@ -33,7 +29,7 @@ const worker = createQueueWorker({
   preflight: (job) => platform.preflight(job),
   finalCheck: (job) => policy.preflight(job),
 });
-const server = createServer({ store, publisher, offers, root, platform });
+const server = createServer({ store, publisher, root, platform });
 function backup() {
   try {
     const file = store.backupIfDue();

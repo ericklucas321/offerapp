@@ -1,9 +1,8 @@
-import { randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
+import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import { normalizeOfferInput, extractProductKey, detectMarketplace } from '../domain/messages.mjs';
-import { nextPublicationAt, assertEvidenceAtSchedule } from '../domain/publication.mjs';
 import { repeatAllowed } from '../domain/rules.mjs';
 import { AutomaticPublication } from './automatic-publication.mjs';
-import { automaticConfiguration, checkAutomaticDelivery } from '../domain/automatic.mjs';
+import { automaticTopic, checkAutomaticDelivery } from '../domain/automatic.mjs';
 
 const LEASE_EXPIRED = 'Tempo de leitura esgotado; a leitura será repetida.';
 const MAX_CONSECUTIVE_EXPIRIES = 3;
@@ -15,8 +14,8 @@ const requireValue = (condition, message = 'invalid_request') => {
 };
 
 export class Platform {
-  constructor({ store, offers, policy, now = Date.now, publisherReady = () => false }) {
-    Object.assign(this, { store, offers, policy, now });
+  constructor({ store, policy, now = Date.now, publisherReady = () => false }) {
+    Object.assign(this, { store, policy, now });
     this.timer = null;
     this.automation = new AutomaticPublication({
       store,
@@ -76,10 +75,7 @@ export class Platform {
       for (const delivery of this.store
         .prepare("SELECT id FROM deliveries WHERE destination=? AND state='queued'")
         .all(input.id))
-        this.store.blockDelivery(
-          delivery.id,
-          'Regras do grupo alteradas; revise e aprove novamente',
-        );
+        this.store.blockDelivery(delivery.id, 'Regras do grupo alteradas; o envio será reavaliado');
     return this.groups();
   }
   saveTopic(input) {
@@ -144,232 +140,6 @@ export class Platform {
         .run(...values);
     return this.topics();
   }
-  destinations(offer) {
-    return this.store
-      .prepare(
-        `SELECT DISTINCT g.id FROM offer_topics ot
-         JOIN topics t ON t.id=ot.topic_id
-         JOIN json_each(t.group_ids) assigned
-         JOIN destination_groups g ON g.id=assigned.value
-         WHERE ot.offer_id=? AND t.enabled=1 AND g.enabled=1 ORDER BY g.name,g.rowid`,
-      )
-      .all(offer.id)
-      .map((g) => g.id);
-  }
-  reviewItems() {
-    const groups = this.groups().filter((g) => g.enabled);
-    return this.offers
-      .list({ all: true })
-      .map((i) => {
-        const offer = i.id && this.store.getOffer(i.id);
-        const eligibleGroups = offer
-          ? groups
-              .filter(
-                (g) =>
-                  this.policy.ready(offer, g.id).allowed &&
-                  !this.store
-                    .prepare(
-                      "SELECT 1 FROM deliveries WHERE offer_id=? AND destination=? AND state IN ('queued','sending','sent','uncertain')",
-                    )
-                    .get(offer.id, g.id),
-              )
-              .map((g) => g.id)
-          : [];
-        const reconfirmManual =
-          offer?.source === 'manual' &&
-          offer.published_at &&
-          this.store
-            .prepare(
-              "SELECT 1 FROM deliveries d JOIN destination_groups g ON g.id=d.destination WHERE d.offer_id=? AND d.state IN ('cancelled','failed') AND g.enabled=1 AND NOT EXISTS (SELECT 1 FROM deliveries sent WHERE sent.offer_id=d.offer_id AND sent.destination=d.destination AND sent.state='sent')",
-            )
-            .get(offer.id) &&
-          !this.store
-            .prepare(
-              "SELECT 1 FROM deliveries WHERE offer_id=? AND state IN ('queued','sending','uncertain')",
-            )
-            .get(offer.id);
-        return {
-          ...i,
-          state:
-            !eligibleGroups.length && (i.state === 'ready' || reconfirmManual)
-              ? 'pending'
-              : i.state,
-          reason:
-            !eligibleGroups.length && reconfirmManual
-              ? 'Confira novamente preço e estoque para revisar os destinos restantes.'
-              : !eligibleGroups.length && !groups.length && !i.reason
-                ? 'Habilite um grupo de destino em Configurações.'
-                : i.reason,
-          eligibleGroups,
-          suggestedGroups: offer
-            ? this.destinations(offer).filter((id) => eligibleGroups.includes(id))
-            : [],
-          ready: eligibleGroups.length > 0,
-        };
-      })
-      .filter((i) => i.ready || !['sent', 'scheduled', 'sending', 'uncertain'].includes(i.state))
-      .filter(
-        (i) => !i.captureId || this.store.setting(`discard_capture_${i.captureId}`) !== 'true',
-      );
-  }
-  batchPreview(selection) {
-    requireValue(Array.isArray(selection) && selection.length > 0 && selection.length <= 200);
-    const availableGroups = new Map(
-      this.groups()
-        .filter((g) => g.enabled)
-        .map((g) => [g.id, g]),
-    );
-    const seen = new Set();
-    const products = new Set();
-    const rows = selection.map((item) => {
-      requireValue(item && typeof item === 'object' && !Array.isArray(item));
-      const { offerId, groupIds } = item;
-      requireValue(Number.isSafeInteger(offerId) && !seen.has(offerId));
-      seen.add(offerId);
-      requireValue(
-        Array.isArray(groupIds) &&
-          groupIds.length > 0 &&
-          new Set(groupIds).size === groupIds.length,
-      );
-      const reviewed = this.offers.preview(offerId),
-        offer = reviewed.offer;
-      requireValue(!offer.discarded_at, 'offer_not_found');
-      const groups = groupIds.map((id) => {
-        const group = availableGroups.get(id);
-        requireValue(group, 'invalid_whatsapp_group');
-        const check = this.policy.ready(offer, id);
-        requireValue(check.allowed, 'publication_not_ready');
-        const key = JSON.stringify([offer.marketplace, offer.product_key, offer.variant, id]);
-        requireValue(!products.has(key), 'publication_duplicate_product');
-        products.add(key);
-        requireValue(
-          !this.store
-            .prepare(
-              "SELECT 1 FROM deliveries WHERE offer_id=? AND destination=? AND state IN ('queued','sending','sent','uncertain')",
-            )
-            .get(offer.id, id),
-          'publication_not_ready',
-        );
-        return group;
-      });
-      return {
-        offerId,
-        title: offer.title,
-        marketplace: offer.marketplace,
-        message: reviewed.message,
-        image: offer.image_url,
-        reviewToken: reviewed.reviewToken,
-        groups,
-      };
-    });
-    const snapshot = JSON.stringify(rows),
-      token = hash(rows),
-      id = randomUUID();
-    this.store
-      .prepare('INSERT INTO platform_review_batches(id,token,snapshot,created_at) VALUES(?,?,?,?)')
-      .run(id, token, snapshot, new Date(this.now()).toISOString());
-    return {
-      id,
-      token,
-      rows,
-      count: rows.length,
-      deliveries: rows.reduce((n, r) => n + r.groups.length, 0),
-    };
-  }
-  approveBatch({ id, token, confirmed }) {
-    requireValue(confirmed === true, 'publication_confirmation_required');
-    requireValue(
-      typeof id === 'string' &&
-        id.length <= 100 &&
-        typeof token === 'string' &&
-        /^[a-f0-9]{64}$/.test(token),
-      'publication_review_changed',
-    );
-    const batch = this.store.prepare('SELECT * FROM platform_review_batches WHERE id=?').get(id);
-    requireValue(batch && token === batch.token, 'publication_review_changed');
-    if (batch.completed_at) return JSON.parse(batch.result);
-    requireValue(this.now() - Date.parse(batch.created_at) <= 900000, 'publication_review_changed');
-    requireValue(!this.store.publicationPaused(), 'publication_paused');
-    const rows = JSON.parse(batch.snapshot);
-    return this.store.transaction(() => {
-      const currentGroups = new Map(this.groups().map((g) => [g.id, g]));
-      const products = new Set();
-      for (const row of rows) {
-        requireValue(
-          this.offers.preview(row.offerId).reviewToken === row.reviewToken,
-          'publication_review_changed',
-        );
-        const offer = this.store.getOffer(row.offerId);
-        for (const group of row.groups) {
-          const key = JSON.stringify([
-            offer.marketplace,
-            offer.product_key,
-            offer.variant,
-            group.id,
-          ]);
-          requireValue(!products.has(key), 'publication_duplicate_product');
-          products.add(key);
-          requireValue(
-            hash(currentGroups.get(group.id)) === hash(group),
-            'publication_review_changed',
-          );
-          requireValue(this.policy.ready(offer, group.id).allowed, 'publication_not_ready');
-        }
-      }
-      const deliveries = [];
-      for (const row of rows)
-        for (const group of row.groups) {
-          const pending = this.store
-            .prepare(
-              "SELECT scheduled_at AS sent_at FROM deliveries WHERE destination=? AND state IN ('queued','sending')",
-            )
-            .all(group.id);
-          const at = nextPublicationAt(
-            [...this.store.sentDeliveries(group.id), ...pending],
-            this.now(),
-            group,
-          );
-          assertEvidenceAtSchedule(this.store.getOffer(row.offerId), at);
-          const delivery = this.store.enqueue(row.offerId, group.id, {
-            mode: 'approved',
-            scheduledAt: at,
-          });
-          if (delivery.state === 'queued' && !delivery.approved_message) {
-            this.store.approveDelivery(delivery.id, this.store.getOffer(row.offerId));
-            this.store
-              .prepare('UPDATE deliveries SET group_revision=? WHERE id=?')
-              .run(group.revision, delivery.id);
-          }
-          deliveries.push(delivery.id);
-        }
-      const result = { batchId: id, deliveries, count: deliveries.length };
-      this.store
-        .prepare('UPDATE platform_review_batches SET completed_at=?,result=? WHERE id=?')
-        .run(new Date(this.now()).toISOString(), JSON.stringify(result), id);
-      this.store.event('batch_approved', null, result);
-      return result;
-    });
-  }
-  discard({ offerId, captureId }) {
-    if (offerId) {
-      const offer = this.store.getOffer(offerId);
-      requireValue(offer, 'offer_not_found');
-      requireValue(
-        !this.store
-          .prepare(
-            "SELECT 1 FROM deliveries WHERE offer_id=? AND state IN ('queued','sending','uncertain')",
-          )
-          .get(offerId),
-        'offer_not_editable',
-      );
-      this.store
-        .prepare('UPDATE offers SET discarded_at=? WHERE id=?')
-        .run(new Date(this.now()).toISOString(), offerId);
-    } else {
-      requireValue(this.store.capture(captureId), 'offer_not_found');
-      this.store.setSetting(`discard_capture_${captureId}`, 'true');
-    }
-  }
   pair(extensionId) {
     requireValue(/^[a-p]{32}$/.test(extensionId));
     const token = randomBytes(32).toString('hex');
@@ -408,7 +178,7 @@ export class Platform {
             .join(' · ')
         : '';
     return {
-      ...automaticConfiguration(this.store),
+      operationActive: this.store.operationActive(),
       groups: this.groups(),
       topics,
       connections,
@@ -419,13 +189,103 @@ export class Platform {
             "SELECT state,error FROM browser_jobs WHERE kind='search' AND state IN ('done','failed') ORDER BY id DESC LIMIT 1",
           )
           .get()?.error || '',
-      searchEnabled: this.store.setting('search_enabled', 'false') === 'true',
       bridgeConnected: this.bridgeConnected(),
       nextSearchAt: this.store.setting('next_search_at'),
       lastSearchAt: this.store.setting('last_search_at'),
       pendingJobs: this.store
         .prepare("SELECT count(*) AS n FROM browser_jobs WHERE state IN ('pending','running')")
         .get().n,
+    };
+  }
+  // A pasted link becomes the same product read a topic search would create; the topic's
+  // keywords, stores, price range and groups decide whether it is sent.
+  addLink({ productUrl, topicId }) {
+    requireValue(typeof productUrl === 'string' && productUrl.length <= 2048, 'invalid_url');
+    const topic = this.topics().find((t) => t.id === topicId);
+    requireValue(topic?.enabled, 'link_topic_required');
+    const marketplace = detectMarketplace(productUrl);
+    requireValue(marketplace && extractProductKey(marketplace, productUrl), 'invalid_url');
+    requireValue(topic.stores.includes(marketplace), 'link_store_not_in_topic');
+    const id = this.addJob(marketplace, 'product', { productUrl, link: true }, { topicId });
+    this.store.event('link_added', null, { jobId: id, topicId, marketplace });
+    return id;
+  }
+  links(limit = 20) {
+    const topics = this.topics();
+    return this.store
+      .prepare(
+        "SELECT * FROM browser_jobs WHERE kind='product' AND json_extract(payload,'$.link')=1 ORDER BY id DESC LIMIT ?",
+      )
+      .all(limit)
+      .map((job) => {
+        const { productUrl } = JSON.parse(job.payload);
+        const topic = topics.find((t) => t.id === job.topic_id);
+        return {
+          id: job.id,
+          productUrl,
+          marketplace: job.marketplace,
+          topic: topic?.name || '',
+          createdAt: job.created_at,
+          ...this.linkStatus(job, topic),
+        };
+      });
+  }
+  linkStatus(job, topic) {
+    if (job.state === 'pending')
+      return {
+        state: 'waiting',
+        detail: this.store.operationActive()
+          ? 'Aguardando leitura no navegador'
+          : 'Operação pausada; a leitura começa ao iniciar',
+      };
+    if (job.state === 'running')
+      return { state: 'waiting', detail: 'Lendo o produto no navegador' };
+    if (job.state !== 'done')
+      return { state: 'blocked', detail: job.error || 'Leitura não concluída' };
+    const productKey = extractProductKey(job.marketplace, JSON.parse(job.payload).productUrl);
+    const offer = this.store
+      .prepare(
+        "SELECT * FROM offers WHERE marketplace=? AND product_key=? AND source='browser' AND discarded_at IS NULL ORDER BY id DESC LIMIT 1",
+      )
+      .get(job.marketplace, productKey);
+    if (!offer)
+      return {
+        state: 'blocked',
+        detail: 'Produto indisponível ou fora da faixa de preço do tema',
+      };
+    const delivery = this.store
+      .prepare(
+        "SELECT state FROM deliveries WHERE offer_id=? ORDER BY CASE state WHEN 'sent' THEN 0 WHEN 'sending' THEN 1 WHEN 'queued' THEN 2 WHEN 'uncertain' THEN 3 ELSE 4 END LIMIT 1",
+      )
+      .get(offer.id);
+    if (delivery?.state === 'sent') return { state: 'sent', detail: 'Enviado', title: offer.title };
+    if (['queued', 'sending'].includes(delivery?.state))
+      return { state: 'queued', detail: 'Na fila de envios', title: offer.title };
+    if (delivery?.state === 'uncertain')
+      return {
+        state: 'blocked',
+        detail: 'Resultado incerto; confira em Envios',
+        title: offer.title,
+      };
+    const groups = (topic?.groupIds || []).filter((id) =>
+      this.groups().some((g) => g.id === id && g.enabled),
+    );
+    const matching = groups.filter((id) => automaticTopic(this.store, offer, id));
+    if (!matching.length)
+      return {
+        state: 'blocked',
+        detail: groups.length
+          ? 'Fora do tema: palavras-chave, loja ou preço não conferem'
+          : 'Nenhum grupo habilitado neste tema',
+        title: offer.title,
+      };
+    const reasons = matching.map((id) => this.policy.ready(offer, id));
+    if (reasons.every((r) => !r.allowed))
+      return { state: 'blocked', detail: reasons[0].reason, title: offer.title };
+    return {
+      state: 'waiting',
+      detail: 'Aguardando horário e intervalo do grupo',
+      title: offer.title,
     };
   }
   addJob(marketplace, kind, payload, { topicId = null, deliveryId = null } = {}) {
@@ -461,50 +321,6 @@ export class Platform {
       );
     return Number(r.lastInsertRowid);
   }
-  captureResolution(captureId) {
-    captureId = Number(captureId);
-    requireValue(
-      Number.isSafeInteger(captureId) && this.store.capture(captureId),
-      'browser_import_invalid',
-    );
-    this.expireJobs();
-    const capture = this.store.capture(captureId);
-    const job = this.store
-      .prepare(
-        "SELECT id,state,error FROM browser_jobs WHERE kind='validate' AND json_extract(payload,'$.captureId')=? ORDER BY id DESC LIMIT 1",
-      )
-      .get(captureId);
-    const offer = capture.offer_id && this.store.getOffer(capture.offer_id);
-    const ready = offer
-      ? this.policy.ready(offer)
-      : { allowed: false, reason: 'A oferta precisa ser validada novamente.' };
-    return {
-      jobId: job?.id || null,
-      state: job?.state || 'idle',
-      error: job?.error || '',
-      offerId: capture.offer_id || null,
-      needsRefresh: job?.state === 'done' && !ready.allowed,
-      refreshReason: job?.state === 'done' && !ready.allowed ? ready.reason : '',
-    };
-  }
-  resolveCapture(captureId) {
-    captureId = Number(captureId);
-    const status = this.captureResolution(captureId);
-    requireValue(
-      this.store.setting(`discard_capture_${captureId}`) !== 'true',
-      'browser_import_invalid',
-    );
-    if (['pending', 'running'].includes(status.state)) return status.jobId;
-    if (
-      status.state === 'done' &&
-      status.offerId &&
-      this.policy.ready(this.store.getOffer(status.offerId)).allowed
-    )
-      return status.jobId;
-    requireValue(this.bridgeConnected(), 'capture_browser_required');
-    const capture = this.store.capture(captureId);
-    return this.addJob('mercadolivre', 'validate', { productUrl: capture.product_url, captureId });
-  }
   validateConnection(marketplace, productUrl) {
     requireValue(
       detectMarketplace(productUrl) === marketplace && extractProductKey(marketplace, productUrl),
@@ -527,9 +343,9 @@ export class Platform {
     this.expireJobs();
     const job = this.store
       .prepare(
-        "SELECT j.* FROM browser_jobs j JOIN store_connections c ON c.marketplace=j.marketplace WHERE j.state='pending' AND (j.kind='validate' OR c.state='ready') ORDER BY CASE j.kind WHEN 'refresh' THEN 0 WHEN 'validate' THEN 1 ELSE 2 END,j.id LIMIT 1",
+        "SELECT j.* FROM browser_jobs j JOIN store_connections c ON c.marketplace=j.marketplace WHERE j.state='pending' AND (j.kind='validate' OR (? AND c.state='ready')) ORDER BY CASE j.kind WHEN 'refresh' THEN 0 WHEN 'validate' THEN 1 ELSE 2 END,j.id LIMIT 1",
       )
-      .get();
+      .get(this.store.operationActive() ? 1 : 0);
     if (!job) return null;
     const claimed = this.store
       .prepare(
@@ -581,22 +397,6 @@ export class Platform {
     requireValue(result && typeof result === 'object');
     const receiptHash = hash(result);
     if (job.state === 'cancelled') return;
-    const payload = JSON.parse(job.payload);
-    if (payload.captureId && ['pending', 'running'].includes(job.state)) {
-      const capture = this.store.capture(payload.captureId);
-      if (
-        !capture ||
-        capture.product_url !== payload.productUrl ||
-        this.store.setting(`discard_capture_${payload.captureId}`) === 'true'
-      ) {
-        this.store
-          .prepare(
-            "UPDATE browser_jobs SET state='cancelled',error='Captura alterada ou descartada' WHERE id=?",
-          )
-          .run(id);
-        return;
-      }
-    }
     if (['done', 'failed'].includes(job.state)) {
       requireValue(JSON.parse(job.result || '{}').receiptHash === receiptHash);
       return;
@@ -627,13 +427,6 @@ export class Platform {
           )
           .run(job.delivery_id);
       }
-      return;
-    }
-    if (
-      ['search', 'product'].includes(job.kind) &&
-      this.store.setting('search_enabled', 'false') !== 'true'
-    ) {
-      this.store.prepare("UPDATE browser_jobs SET state='cancelled' WHERE id=?").run(id);
       return;
     }
     this.store.transaction(() => {
@@ -757,10 +550,9 @@ export class Platform {
           price: o.priceCents / 100,
           note: editorial.note ?? o.priceCondition,
         },
-        { env: affiliateEnv, deduplicate: false },
+        { env: affiliateEnv },
       );
       return this.store.setOfferEvidence(created.id, {
-        source: 'browser',
         verifiedAt: o.observedAt,
         stockStatus: o.stockStatus,
       });
@@ -776,14 +568,14 @@ export class Platform {
       for (const delivery of this.store
         .prepare("SELECT id FROM deliveries WHERE offer_id=? AND state='queued'")
         .all(original.id)) {
-        this.store.blockDelivery(delivery.id, 'Preço ou condição mudou; revise e aprove novamente');
+        this.store.blockDelivery(delivery.id, 'Preço ou condição mudou; o envio será reavaliado');
         this.store
           .prepare(
             "UPDATE browser_jobs SET state='cancelled',error='Aprovação substituída por nova revisão' WHERE delivery_id=? AND id!=? AND kind='refresh' AND state IN ('pending','running')",
           )
           .run(delivery.id, job.id);
       }
-      // Preserve the published offer and sent/uncertain history; the new offer needs approval.
+      // Preserve the published offer and sent/uncertain history; the new revision is re-evaluated.
       offer = createObservedOffer({
         title: original.title,
         note: original.note === previous?.price_condition ? o.priceCondition : original.note,
@@ -813,7 +605,7 @@ export class Platform {
           .all(offer.id))
           this.store.blockDelivery(
             delivery.id,
-            'Link afiliado atualizado; revise a oferta e aprove novamente',
+            'Link afiliado atualizado; o envio será reavaliado',
           );
       }
       if (
@@ -831,10 +623,7 @@ export class Platform {
         for (const delivery of this.store
           .prepare("SELECT id FROM deliveries WHERE offer_id=? AND state='queued'")
           .all(offer.id))
-          this.store.blockDelivery(
-            delivery.id,
-            'Imagem atualizada; revise a oferta e aprove novamente',
-          );
+          this.store.blockDelivery(delivery.id, 'Imagem atualizada; o envio será reavaliado');
       }
       const evidence = this.store.evidenceFor(offer);
       this.store.updateCapturePrice(offer.id, evidence);
@@ -852,10 +641,7 @@ export class Platform {
           o.priceCents > delivery.approved_price_cents ||
           o.priceCondition !== meta.priceCondition
         )
-          this.store.blockDelivery(
-            delivery.id,
-            'Preço ou condição mudou; revise e aprove novamente',
-          );
+          this.store.blockDelivery(delivery.id, 'Preço ou condição mudou; o envio será reavaliado');
       }
     }
     if (job.kind === 'refresh') {
@@ -889,9 +675,6 @@ export class Platform {
     }
     if (job.kind === 'validate')
       requireValue(o.stockStatus === 'available', 'stock_confirmation_required');
-    const captureId = JSON.parse(job.payload).captureId;
-    if (captureId && offer && o.stockStatus === 'available')
-      this.store.bindCapture(captureId, offer.id);
     if (job.kind === 'validate')
       this.store
         .prepare(
@@ -966,7 +749,7 @@ export class Platform {
     return this.policy.preflight(job);
   }
   tick(force = false) {
-    if (!force && this.store.setting('search_enabled', 'false') !== 'true') return;
+    if (!this.store.operationActive()) return;
     if (!force && Date.parse(this.store.setting('next_search_at', '1970-01-01')) > this.now())
       return;
     if (

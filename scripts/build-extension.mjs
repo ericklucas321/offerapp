@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { zip } from './files.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
   folder = path.join(root, 'extension');
-const sources = ['src/shared/market-parser.mjs', 'src/shared/capture-contract.mjs'];
+const sources = ['src/shared/market-parser.mjs'];
 const bundle = sources
   .map((file) =>
     fs
@@ -19,8 +19,6 @@ fs.writeFileSync(
 const names = [
   'manifest.json',
   'capture.js',
-  'popup.js',
-  'popup.html',
   'README.md',
   'background.js',
   'bridge.js',

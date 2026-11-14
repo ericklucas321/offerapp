@@ -1,4 +1,3 @@
-import { CAPTURE_PROTOCOL } from './capture-protocol.js';
 const $ = (id) => document.getElementById(id);
 const names = { mercadolivre: 'Mercado Livre', amazon: 'Amazon', shopee: 'Shopee' };
 const labels = {
@@ -40,12 +39,14 @@ const minutes = (v) => {
   const [h, m] = v.split(':').map(Number);
   return h * 60 + m;
 };
-let section = 'offers',
-  filter = 'all',
-  page = 0,
+const linkLabels = {
+  waiting: 'Aguardando',
+  queued: 'Na fila',
+  sent: 'Enviado',
+  blocked: 'Não será enviado',
+};
+let section = 'operation',
   view = {},
-  items = [],
-  pendingItems = null,
   settingsTab = 'connections',
   settingsRendered = false,
   deliveryFilter = 'active',
@@ -53,15 +54,10 @@ let section = 'offers',
   polling = false,
   refreshPromise = null,
   timer,
-  packet,
-  batch,
   extensionId,
   pairingUntil = 0,
-  detailRequest = 0,
   toastTimer;
-const selected = new Map(),
-  pageSize = 20,
-  deliveryCursors = [];
+const deliveryCursors = [];
 function toast(message, bad = false) {
   clearTimeout(toastTimer);
   $('toastText').textContent = message;
@@ -92,13 +88,7 @@ async function act(button, fn) {
       pairExtension: 'Conectando extensão…',
       connectWa: 'Conectando WhatsApp…',
       loadGroups: 'Carregando grupos…',
-      pauseButton: 'Atualizando envios…',
-      searchToggle: 'Atualizando busca…',
-      reviewBatch: 'Preparando revisão…',
-      confirmBatch: 'Aprovando lote…',
-      confirmCapture: 'Adicionando capturas…',
-      copyDetail: 'Copiando…',
-      discardDetail: 'Descartando…',
+      operationButton: 'Atualizando operação…',
     }[button.id] ||
     (button.type === 'submit' ? 'Salvando…' : 'Processando…');
   button.disabled = true;
@@ -121,17 +111,8 @@ function actionState(button, text, disabled = false) {
   button.disabled = disabled;
 }
 function syncActionStates() {
-  syncCaptureConnection();
-  if ($('automaticStatus'))
-    $('automaticStatus').textContent = view.automatic ? 'Ligado' : 'Desligado';
-  actionState($('pauseButton'), view.publicationPaused ? 'Retomar envios' : 'Pausar envios');
-  actionState(
-    $('searchToggle'),
-    view.platform?.searchEnabled ? 'Pausar busca' : 'Ativar busca contínua',
-  );
-  actionState($('reviewBatch'), `Revisar lote (${selected.size})`, selected.size === 0);
-  actionState($('confirmBatch'), 'Confirmar aprovação', !batch || !!view.publicationPaused);
-  actionState($('confirmCapture'), 'Adicionar à revisão', !packet);
+  actionState($('operationButton'), view.platform?.operationActive ? 'Pausar' : 'Iniciar');
+  $('operationButton').classList.toggle('secondary', !!view.platform?.operationActive);
   if (section === 'deliveries') {
     actionState($('deliveryPrevious'), '← Anterior', deliveryCursors.length === 0);
     actionState($('deliveryNext'), 'Próxima →', !view.pagination?.nextCursor);
@@ -163,130 +144,74 @@ function groups() {
 function groupNames(ids) {
   return ids.map((id) => groups().find((g) => g.id === id)?.name || id).join(', ');
 }
-function image(url) {
-  const src = safeUrl(url);
-  return src
-    ? `<img class="product-image" src="${src}" alt="" loading="lazy">`
-    : '<span class="product-image image-placeholder" aria-hidden="true">▧</span>';
-}
 function empty(title, description, action = '') {
   return `<div class="empty-state"><strong>${esc(title)}</strong><p>${esc(description)}</p>${action}</div>`;
 }
+function setupStep() {
+  const p = view.platform || {};
+  if (!p.bridgeConnected) return ['Conecte a extensão para buscar e ler produtos.', 'connections'];
+  if (!p.connections?.some((c) => c.state === 'ready'))
+    return ['Valide uma loja com um produto real da sua conta afiliada.', 'connections'];
+  if (view.whatsapp?.state !== 'connected' || !groups().length)
+    return ['Conecte o WhatsApp e habilite seus grupos.', 'groups'];
+  if (!(p.topics || []).some((t) => t.enabled))
+    return ['Defina os temas, a faixa de preço e os grupos de cada tema.', 'topics'];
+  return null;
+}
 function header() {
+  const p = view.platform || {};
   const wa = view.whatsapp?.state === 'connected';
-  $('operationStatus').textContent = view.publicationPaused
-    ? 'Envios pausados'
-    : wa
-      ? view.automatic
-        ? 'Automático ligado'
-        : 'Envios aprovados liberados'
-      : 'WhatsApp precisa de atenção';
+  $('operationStatus').textContent = p.operationActive ? 'Operação ativa' : 'Operação pausada';
   $('connectionDetail').textContent =
-    `${wa ? 'WhatsApp conectado' : 'WhatsApp desconectado'} · ${groups().length} grupo(s) ativo(s) · ${view.platform?.bridgeConnected ? 'Navegador conectado' : 'Navegador não conectado'}`;
-  $('queueCount').textContent = view.queue?.queued || 0;
+    `${wa ? 'WhatsApp conectado' : 'WhatsApp desconectado'} · ${groups().length} grupo(s) habilitado(s) · ${p.bridgeConnected ? 'Navegador conectado' : 'Navegador não conectado'}`;
   syncActionStates();
-  $('listDescription').textContent = view.platform?.searchEnabled
-    ? view.platform.searchBlockedReason
-      ? `Busca impedida · ${view.platform.searchBlockedReason}`
-      : !view.platform.bridgeConnected
-        ? 'Busca aguardando o navegador conectado.'
-        : `Busca a cada 30 minutos · ${view.platform.pendingJobs} leitura(s) em andamento · ${view.automatic ? 'envio automático' : 'envio após aprovação'}${view.platform.lastSearchError ? ' · Última leitura falhou: ' + view.platform.lastSearchError : ''}`
-    : 'A busca contínua está pausada.';
 }
-function filtered() {
-  const query = $('searchInput').value.trim().toLocaleLowerCase('pt-BR'),
-    store = $('storeFilter').value;
-  return items.filter(
-    (i) =>
-      (filter === 'all' || (filter === 'ready' ? i.ready : !i.ready)) &&
-      (store === 'all' || i.marketplace === store) &&
-      (!query || i.title.toLocaleLowerCase('pt-BR').includes(query)),
-  );
-}
-function visibleItems() {
-  return filtered().slice(page * pageSize, (page + 1) * pageSize);
-}
-function selectionState() {
-  document.querySelector('.batch-bar').classList.toggle('idle', selected.size === 0);
-  $('selectionCount').textContent = selected.size
-    ? `${selected.size} oferta(s) selecionada(s)`
-    : 'Nenhuma oferta selecionada';
-  $('selectionHelp').textContent = selected.size
-    ? 'Confira mensagens e destinos antes de liberar os envios.'
-    : 'Selecione as ofertas prontas para revisar o lote.';
-  actionState($('reviewBatch'), `Revisar lote (${selected.size})`, selected.size === 0);
-  $('clearSelection').hidden = !selected.size;
-  const selectable = visibleItems().filter((i) => i.ready && i.id);
-  $('selectPage').checked = selectable.length > 0 && selectable.every((i) => selected.has(i.id));
-  $('selectPage').indeterminate =
-    selectable.some((i) => selected.has(i.id)) && !$('selectPage').checked;
-  $('selectPage').disabled = !selectable.length;
-}
-function renderOffers() {
-  const all = filtered();
-  page = Math.min(page, Math.max(0, Math.ceil(all.length / pageSize) - 1));
-  const rows = all.slice(page * pageSize, (page + 1) * pageSize);
-  const ready = items.filter((i) => i.ready).length;
-  $('readyCount').textContent = ready;
-  $('pendingCount').textContent = items.length - ready;
-  $('reviewCount').textContent = items.length;
-  document
-    .querySelectorAll('[data-filter]')
-    .forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.filter === filter)));
-  $('offerRows').innerHTML = rows.length
-    ? rows
-        .map((i) => {
-          const destinations = selected.get(i.id)?.groupIds || i.suggestedGroups || [];
-          return `<article class="offer-row ${selected.has(i.id) ? 'selected' : ''}">
-      <div class="product-cell"><input type="checkbox" data-select="${i.id || ''}" aria-label="Selecionar ${esc(i.title)}" ${!i.ready || !i.id ? 'disabled' : ''} ${selected.has(i.id) ? 'checked' : ''}>${image(i.imageUrl)}<div class="product-text"><span class="product-title">${esc(i.title)}</span><small>${esc(names[i.marketplace])}${i.variant ? ' · ' + esc(i.variant) : ''}</small></div></div>
-      <div class="price-cell"><strong>${money(i.priceCents)}</strong><small>${date(i.observedAt)}</small></div>
-      <div class="status-cell"><span class="badge ${i.ready ? '' : 'pending'}">${i.ready ? 'Pronta para revisar' : 'Pendente'}</span><small class="${i.ready ? 'group-label' : ''}">${esc(i.ready ? (destinations.length ? groupNames(destinations) : 'Escolha os grupos no detalhe') : i.reason)}</small></div>
-      <button class="row-open" data-detail="${i.id ? 'offer:' + i.id : 'capture:' + i.captureId}" aria-label="Conferir ${esc(i.title)}">↗</button></article>`;
-        })
+function renderOperation() {
+  const p = view.platform || {};
+  $('operationState').textContent = p.operationActive ? 'Ativa' : 'Pausada';
+  $('operationDetail').textContent = p.operationActive
+    ? p.searchBlockedReason
+      ? `Busca impedida · ${p.searchBlockedReason}`
+      : !p.bridgeConnected
+        ? 'Aguardando o navegador conectado'
+        : `Próxima busca ${date(p.nextSearchAt)} · ${p.pendingJobs} leitura(s) pendente(s)`
+    : 'Sem novas buscas, leituras ou envios';
+  $('queueCount').textContent = view.queue?.queued || 0;
+  $('sentToday').textContent = view.daily?.sent || 0;
+  $('searchDescription').textContent = p.lastSearchError
+    ? `Última leitura falhou: ${p.lastSearchError}`
+    : '';
+  const step = setupStep();
+  $('setupGuide').hidden = !step;
+  if (step)
+    $('setupGuide').innerHTML =
+      `<div><strong>Vamos preparar sua operação?</strong><p>${esc(step[0])}</p></div><button class="secondary small" data-go-settings="${step[1]}">Continuar configuração →</button>`;
+  const select = $('linkForm').elements.topicId,
+    chosen = select.value,
+    topics = (p.topics || []).filter((t) => t.enabled);
+  select.innerHTML = topics.length
+    ? topics.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('')
+    : '<option value="">Crie um tema ativo primeiro</option>';
+  if (topics.some((t) => String(t.id) === chosen)) select.value = chosen;
+  const links = view.links || [];
+  $('linkRows').innerHTML = links.length
+    ? links
+        .map(
+          (l) =>
+            `<article class="delivery-row"><div><strong>${esc(l.title || l.productUrl)}</strong><small>${esc(names[l.marketplace])} · ${esc(l.topic)}</small></div><div>${date(l.createdAt)}<small>Adicionado</small></div><div><span class="badge ${l.state === 'blocked' ? 'error' : l.state === 'sent' ? '' : 'neutral'}">${esc(linkLabels[l.state])}</span><small>${esc(l.detail)}</small></div><div class="actions">${safeUrl(l.productUrl) ? `<a href="${safeUrl(l.productUrl)}" target="_blank" rel="noopener">Abrir ↗</a>` : ''}</div></article>`,
+        )
         .join('')
     : empty(
-        items.length ? 'Nenhuma oferta neste filtro' : 'Sua próxima oferta começa aqui.',
-        items.length
-          ? 'Ajuste os filtros para encontrar outras sugestões.'
-          : 'Conecte o navegador e configure seus temas. As sugestões aparecerão aqui para sua revisão.',
-        items.length ? '' : '<button data-go-settings>Configurar operação →</button>',
+        'Nenhum link adicionado.',
+        'Os produtos encontrados pela busca seguem direto para a fila quando cumprem as regras.',
       );
-  $('pageInfo').textContent = all.length
-    ? `${page * pageSize + 1}–${Math.min((page + 1) * pageSize, all.length)} de ${all.length} ofertas`
-    : '0 ofertas';
-  $('previousPage').disabled = page === 0;
-  $('nextPage').disabled = (page + 1) * pageSize >= all.length;
-  const needs =
-    !view.platform?.bridgeConnected ||
-    !groups().length ||
-    !(view.platform?.topics || []).length ||
-    !view.platform?.connections.some((c) => c.state === 'ready');
-  $('setupGuide').hidden = !needs;
-  if (needs) {
-    const step = !view.platform?.bridgeConnected
-      ? 'Conecte a extensão para buscar e atualizar produtos.'
-      : !view.platform.connections.some((c) => c.state === 'ready')
-        ? 'Valide uma loja com um produto real da sua conta afiliada.'
-        : !groups().length
-          ? 'Conecte o WhatsApp e escolha seus grupos.'
-          : 'Defina os temas e a faixa de preço das sugestões.';
-    const tab =
-      !view.platform?.bridgeConnected || !view.platform.connections.some((c) => c.state === 'ready')
-        ? 'connections'
-        : !groups().length
-          ? 'groups'
-          : 'topics';
-    $('setupGuide').innerHTML =
-      `<div><strong>Vamos preparar sua operação?</strong><p>${esc(step)}</p></div><button class="secondary small" data-go-settings="${tab}">Continuar configuração →</button>`;
-  }
-  selectionState();
 }
 async function navigate(next) {
   section = next;
   document
     .querySelectorAll('[data-section]')
     .forEach((b) => b.setAttribute('aria-current', b.dataset.section === next ? 'page' : 'false'));
-  for (const s of ['offers', 'deliveries', 'settings']) $(s + 'View').hidden = s !== next;
+  for (const s of ['operation', 'deliveries', 'settings']) $(s + 'View').hidden = s !== next;
   if (next === 'settings') settingsRendered = false;
   window.scrollTo(0, 0);
   await refresh();
@@ -316,22 +241,7 @@ async function refresh(force = false) {
     if (current !== section) return;
     view = result;
     header();
-    if (current === 'offers') {
-      if (!force && (selected.size || $('detailDialog').open || $('batchDialog').open)) {
-        if (JSON.stringify(result.items) !== JSON.stringify(items)) {
-          pendingItems = result.items;
-          $('newSuggestions').hidden = false;
-        } else {
-          pendingItems = null;
-          $('newSuggestions').hidden = true;
-        }
-      } else {
-        items = result.items;
-        pendingItems = null;
-        $('newSuggestions').hidden = true;
-        renderOffers();
-      }
-    }
+    if (current === 'operation') renderOperation();
     if (current === 'deliveries') renderDeliveries();
     if (current === 'settings' && !settingsRendered) {
       renderSettings();
@@ -390,7 +300,7 @@ function renderDeliveries() {
     : empty(
         deliveryFilter === 'active' ? 'Sua fila está em dia.' : 'Nenhum registro aqui.',
         deliveryFilter === 'active'
-          ? 'As ofertas aprovadas aparecerão aqui, organizadas por grupo.'
+          ? 'Os envios agendados pela operação aparecerão aqui, organizados por grupo.'
           : 'Os resultados desta categoria aparecerão aqui.',
       );
   $('deliveryPageInfo').textContent =
@@ -407,246 +317,6 @@ function groupChecks(ids, name = 'destinations', eligible = null) {
       )
       .join('') || '<p>Configure um grupo para escolher os destinos.</p>'
   );
-}
-function syncCaptureConnection() {
-  const button = $('resolveCapture'),
-    status = $('captureResolutionStatus');
-  if (!button || !status || button.hasAttribute('aria-busy')) return;
-  button.disabled = !view.platform?.bridgeConnected;
-  status.textContent = `${status.dataset.message || ''}${!view.platform?.bridgeConnected ? ' Conecte a extensão ao painel para validar o produto.' : ''}`;
-}
-function openCaptureDetail(item, request) {
-  const card = item.stage !== 'product';
-  $('detailTitle').textContent = card ? 'Validar produto da vitrine' : 'Validar produto capturado';
-  $('detailContent').innerHTML = `
-    <div class="detail-product">${image(item.imageUrl)}<div><h3>${esc(item.title)}</h3><strong>${money(item.priceCents)}</strong><small>${esc(names[item.marketplace])} · ${date(item.observedAt)}</small></div></div>
-    <p class="muted">${card ? 'Dados da vitrine ainda não confirmados.' : 'Dados da captura a reconferir.'} O navegador conectado abrirá o produto para conferir preço, disponibilidade e gerar o link da sua conta afiliada.</p>
-    <p id="captureResolutionStatus" role="status" aria-live="polite"></p>
-    <div class="form-actions"><button id="resolveCapture" disabled>Validar produto e gerar link</button><a href="${safeUrl(item.productUrl)}" target="_blank" rel="noopener">Abrir produto ↗</a></div>
-    <hr class="section-divider"><button class="text-button" id="discardDetail">Descartar sugestão</button>`;
-  const content = $('detailContent').firstElementChild,
-    button = $('resolveCapture'),
-    status = $('captureResolutionStatus'),
-    ownsDialog = () =>
-      request === detailRequest &&
-      content.isConnected &&
-      $('detailDialog').open &&
-      section === 'offers';
-  let checking = false;
-  const update = (busy, message, retry = false) => {
-    if (!ownsDialog()) return;
-    button.disabled = busy || !view.platform?.bridgeConnected;
-    button.toggleAttribute('aria-busy', busy);
-    if (busy) button.setAttribute('aria-busy', 'true');
-    button.textContent = busy
-      ? 'Validando produto e gerando link…'
-      : retry
-        ? 'Tentar novamente: validar produto e gerar link'
-        : 'Validar produto e gerar link';
-    status.dataset.message = message;
-    status.textContent = message;
-    syncCaptureConnection();
-  };
-  const follow = async (result) => {
-    if (!ownsDialog()) return;
-    if (result.state === 'done' && result.needsRefresh) {
-      update(false, result.refreshReason || 'A oferta precisa ser validada novamente.', true);
-    } else if (result.state === 'done') {
-      update(true, 'Produto validado. Carregando a oferta e os grupos de destino…');
-      await refresh(true);
-      if (!ownsDialog()) return;
-      const offer = items.find((i) => i.id === result.offerId);
-      if (!offer) throw new Error('Oferta validada ainda indisponível. Confira novamente.');
-      await openDetail(
-        offer,
-        () => content.isConnected && $('detailDialog').open && section === 'offers',
-      );
-    } else if (['pending', 'running'].includes(result.state)) {
-      update(
-        true,
-        'O navegador conectado está conferindo o produto e gerando seu link. Você pode fechar esta janela e acompanhar depois.',
-      );
-      setTimeout(() => checkResolution(), 2000);
-    } else {
-      const failed = ['failed', 'cancelled'].includes(result.state);
-      update(
-        false,
-        failed
-          ? result.error || 'A validação não foi concluída. Tente novamente.'
-          : 'Pronto para validar pelo navegador conectado.',
-        failed,
-      );
-    }
-  };
-  const checkResolution = async (start = false) => {
-    if (!ownsDialog() || checking) return;
-    checking = true;
-    update(true, 'Conferindo validação do produto…');
-    try {
-      let result = await api(`/api/captures/${item.captureId}/resolution`);
-      if (!ownsDialog()) return;
-      if (
-        start &&
-        (!['pending', 'running', 'done'].includes(result.state) ||
-          (result.state === 'done' && result.needsRefresh))
-      ) {
-        if (!view.platform?.bridgeConnected) {
-          update(false, '');
-          return;
-        }
-        result = await api(`/api/captures/${item.captureId}/resolve`, {});
-        result = { ...result, state: 'pending' };
-      }
-      await follow(result);
-    } catch (error) {
-      update(false, error.message, true);
-    } finally {
-      checking = false;
-    }
-  };
-  button.onclick = () => checkResolution(true);
-  $('discardDetail').onclick = (e) =>
-    act(e.currentTarget, async () => {
-      await api('/api/review/discard', { captureId: item.captureId });
-      if (ownsDialog()) $('detailDialog').close();
-      await refresh(true);
-    });
-  showDialog('detailDialog');
-  checkResolution();
-  return content;
-}
-async function openDetail(item = null, canOpen = null) {
-  const request = ++detailRequest;
-  let preview = null;
-  if (item?.id)
-    try {
-      preview = await api(`/api/offers/${item.id}/preview`);
-    } catch (error) {
-      if (request === detailRequest) toast(error.message, true);
-      return;
-    }
-  if (request !== detailRequest || (canOpen && !canOpen())) return;
-  if (!item?.id && item?.captureId) return openCaptureDetail(item, request);
-  $('detailTitle').textContent = item ? 'Conferir oferta' : 'Adicionar oferta';
-  const browser = item?.source === 'browser',
-    captured = !item?.id && !!item?.captureId,
-    reconfirmOnly = item?.source === 'manual' && !!preview?.offer?.published_at,
-    locked = captured || browser || reconfirmOnly;
-  const destinationIds = selected.get(item?.id)?.groupIds || item?.suggestedGroups || [];
-  $('detailContent').innerHTML =
-    `${item ? `<div class="detail-product">${image(item.imageUrl)}<div><h3>${esc(item.title)}</h3><strong>${money(item.priceCents)}</strong><small>${esc(names[item.marketplace])} · ${date(item.observedAt)}</small></div></div>${!item.ready ? `<p class="inline-error">${esc(item.reason)}</p>` : ''}` : ''}
-    ${reconfirmOnly ? '<p class="muted">Esta oferta já teve um envio. Confira novamente preço e estoque para aprovar os destinos restantes. O conteúdo enviado fica preservado.</p>' : ''}
-    <form id="detailForm"><label>Link do produto<input name="productUrl" type="url" required value="${esc(item?.productUrl || '')}" ${locked ? 'readonly' : ''}></label><label>Título<input name="title" required maxlength="500" value="${esc(item?.title || '')}" ${reconfirmOnly ? 'readonly' : ''}></label>
-    <div class="fields-row"><label class="field-label">Preço em reais<input name="price" inputmode="decimal" required value="${item ? esc((item.priceCents / 100).toFixed(2).replace('.', ',')) : ''}" ${locked ? 'readonly' : ''}></label><label class="field-label">Imagem (opcional)<input name="imageUrl" type="url" value="${esc(item?.imageUrl || '')}" ${locked ? 'readonly' : ''}></label></div>
-    <label>Link da sua conta afiliada<input name="affiliateUrl" type="url" required value="${esc(item?.affiliateUrl || '')}" ${browser || reconfirmOnly ? 'readonly' : ''} placeholder="Link gerado pela loja"></label>
-    ${browser ? '<p class="muted">Dados e link obtidos pelo navegador conectado. Preço e disponibilidade serão conferidos antes do envio.</p>' : '<label class="check"><input name="affiliateConfirmed" type="checkbox" required> Conferi o produto e gerei o link na minha conta.</label>'}
-    ${!captured && !browser ? '<label class="check"><input name="availableConfirmed" type="checkbox" required> Conferi o preço e a disponibilidade agora.</label>' : ''}
-    ${item?.priceCondition ? `<p class="muted">Condição de pagamento confirmada: <strong>${esc(item.priceCondition)}</strong>. Essa informação acompanha a mensagem.</p>` : ''}<label>Observação (opcional)<textarea name="note" maxlength="1000" ${reconfirmOnly ? 'readonly' : ''}>${esc(item?.note || '')}</textarea></label>
-    <p id="detailError" class="inline-error" role="alert" hidden></p>
-    <div class="form-actions"><button type="submit" ${captured && !item.canPrepare ? 'disabled' : ''}>${reconfirmOnly ? 'Revalidar preço e estoque' : 'Salvar e atualizar mensagem'}</button>${item?.productUrl ? `<a href="${safeUrl(item.productUrl)}" target="_blank" rel="noopener">Abrir produto ↗</a>` : ''}</div></form>
-    ${preview ? `<hr class="section-divider"><h3>Mensagem</h3><pre class="message-preview">${esc(preview.message)}</pre><h3>Grupos de destino</h3><div id="detailDestinations" class="check-list">${groupChecks(destinationIds, 'destinations', item.eligibleGroups || null)}</div><div class="form-actions"><button id="selectDetail" ${!item.ready ? 'disabled' : ''}>Selecionar para o lote</button><button class="secondary" id="copyDetail">Copiar mensagem</button></div>` : ''}
-    ${item ? '<hr class="section-divider"><button class="text-button" id="discardDetail">Descartar sugestão</button>' : ''}`;
-  $('detailForm').addEventListener('submit', (e) => {
-    e.preventDefault();
-    act(e.submitter, async () => {
-      const submittedForm = e.currentTarget,
-        f = submittedForm.elements,
-        data = {
-          productUrl: f.productUrl.value,
-          title: f.title.value,
-          price: f.price.value,
-          imageUrl: f.imageUrl.value,
-          affiliateUrl: f.affiliateUrl.value,
-          affiliateConfirmed: browser || !!f.affiliateConfirmed?.checked,
-          availableConfirmed: !!f.availableConfirmed?.checked,
-          note: f.note.value,
-        };
-      const route = captured
-        ? `/api/captures/${item.captureId}/prepare`
-        : item?.id
-          ? `/api/offers/${item.id}/edit`
-          : '/api/offers';
-      try {
-        const r = await api(route, data);
-        selected.delete(item?.id);
-        const ownsDialog = submittedForm.isConnected && $('detailDialog').open;
-        if (ownsDialog) $('detailDialog').close();
-        await refresh(true);
-        if (ownsDialog && submittedForm.isConnected && !$('detailDialog').open) {
-          const savedForm = await openDetail(items.find((i) => i.id === r.offer.id));
-          if (savedForm?.isConnected) markSaved(savedForm, 'Alterações salvas');
-        }
-        toast('Oferta salva. Confira a mensagem e os destinos.');
-      } catch (error) {
-        if (submittedForm.isConnected) {
-          const detailError = submittedForm.querySelector('#detailError');
-          detailError.textContent = error.message;
-          detailError.hidden = false;
-        }
-        throw error;
-      }
-    });
-  });
-  bindSaveFeedback(
-    $('detailForm'),
-    reconfirmOnly ? 'Revalidar preço e estoque' : 'Salvar e atualizar mensagem',
-  );
-  if ($('selectDetail'))
-    $('selectDetail').onclick = () => {
-      const ids = [...$('detailDestinations').querySelectorAll('input:checked:not(:disabled)')].map(
-        (e) => e.value,
-      );
-      if (!ids.length) {
-        toast('Escolha pelo menos um grupo.', true);
-        return;
-      }
-      selected.set(item.id, { offerId: item.id, groupIds: ids });
-      $('detailDialog').close();
-      renderOffers();
-      toast('Oferta selecionada para o lote.');
-    };
-  if ($('copyDetail'))
-    $('copyDetail').onclick = (e) =>
-      act(e.currentTarget, async () => {
-        const button = $('copyDetail');
-        try {
-          await navigator.clipboard.writeText(preview.message);
-        } catch {
-          throw new Error('Selecione o texto da mensagem para copiar.');
-        }
-        button.textContent = 'Mensagem copiada';
-        toast('Mensagem copiada.');
-      });
-  if ($('discardDetail'))
-    $('discardDetail').onclick = (e) =>
-      act(e.currentTarget, async () => {
-        const form = $('detailForm');
-        await api('/api/review/discard', { offerId: item.id, captureId: item.captureId });
-        selected.delete(item.id);
-        if (form.isConnected) $('detailDialog').close();
-        await refresh(true);
-        toast('Sugestão descartada.');
-      });
-  showDialog('detailDialog');
-  return $('detailForm');
-}
-async function previewBatch() {
-  batch = await api('/api/review/preview', { selection: [...selected.values()] });
-  $('batchSummary').textContent =
-    `${batch.count} oferta(s) · ${batch.deliveries} envio(s). Confira as mensagens e os grupos abaixo.`;
-  $('batchContent').innerHTML = batch.rows
-    .map(
-      (r) =>
-        `<details class="batch-item" open><summary>${esc(r.title)}</summary><small>${esc(names[r.marketplace])}</small><pre class="message-preview">${esc(r.message)}</pre><div class="group-chips">${r.groups.map((g) => `<span class="group-chip">${esc(g.name)} · ${time(g.start_minute)}–${time(g.end_minute)} · a cada ${g.interval_minutes} min</span>`).join('')}</div></details>`,
-    )
-    .join('');
-  $('batchError').hidden = !view.publicationPaused;
-  $('batchError').textContent = view.publicationPaused
-    ? 'Os envios estão pausados. Feche esta revisão e use Retomar envios quando estiver pronto.'
-    : '';
-  if (!$('confirmBatch').hasAttribute('aria-busy'))
-    $('confirmBatch').disabled = !!view.publicationPaused;
-  showDialog('batchDialog');
 }
 function updateConnectionStatus() {
   const p = view.platform || {};
@@ -868,33 +538,8 @@ function renderSettings() {
       )
       .join(
         '',
-      )}</div><span class="field-label">Grupos sugeridos</span><div class="check-list">${groupChecks([], 'groupIds')}</div><label class="check"><input name="enabled" type="checkbox" checked> Tema ativo</label><div class="form-actions"><button type="submit">Salvar tema</button><button type="button" id="resetTopic" class="text-button">Limpar</button></div></form></article><div>${topics.length ? topics.map((t) => `<article class="settings-card"><div class="card-heading"><h3>${esc(t.name)}</h3><span class="badge ${t.enabled ? '' : 'neutral'}">${t.enabled ? 'Ativo' : 'Pausado'}</span></div><p>${esc(t.keywords.join(', '))}</p><small>${money(t.min_cents)}${t.max_cents !== null ? ' a ' + money(t.max_cents) : ' em diante'}<br>${esc(t.stores.map((s) => names[s]).join(' · '))}<br>${esc(groupNames(t.groupIds))}</small><div class="form-actions"><button class="secondary small" data-edit-topic="${t.id}">Editar tema</button></div></article>`).join('') : empty('Quais ofertas combinam com seu público?', 'Crie seu primeiro tema e escolha os grupos de destino.')}</div></div>`;
+      )}</div><span class="field-label">Grupos de destino</span><div class="check-list">${groupChecks([], 'groupIds')}</div><label class="check"><input name="enabled" type="checkbox" checked> Tema ativo</label><div class="form-actions"><button type="submit">Salvar tema</button><button type="button" id="resetTopic" class="text-button">Limpar</button></div></form></article><div>${topics.length ? topics.map((t) => `<article class="settings-card"><div class="card-heading"><h3>${esc(t.name)}</h3><span class="badge ${t.enabled ? '' : 'neutral'}">${t.enabled ? 'Ativo' : 'Pausado'}</span></div><p>${esc(t.keywords.join(', '))}</p><small>${money(t.min_cents)}${t.max_cents !== null ? ' a ' + money(t.max_cents) : ' em diante'}<br>${esc(t.stores.map((s) => names[s]).join(' · '))}<br>${esc(groupNames(t.groupIds))}</small><div class="form-actions"><button class="secondary small" data-edit-topic="${t.id}">Editar tema</button></div></article>`).join('') : empty('Quais ofertas combinam com seu público?', 'Crie seu primeiro tema e escolha os grupos de destino.')}</div></div>`;
     const form = $('topicForm');
-    target.insertAdjacentHTML(
-      'afterbegin',
-      `<form id="automaticForm" class="settings-card"><div class="card-heading"><h2>Pesquisa e envio automático</h2><span class="badge" id="automaticStatus">${view.automatic ? 'Ligado' : 'Desligado'}</span></div><p>Encontre produtos dos temas e envie sem aprovação individual. O Offer confere preço, estoque e link afiliado antes de enviar e respeita os horários, intervalos e limites de preço configurados.</p><label class="check"><input name="enabled" type="checkbox" ${view.automatic ? 'checked' : ''}> Pesquisar e enviar automaticamente</label><span class="field-label">Grupos autorizados para envio automático</span><div class="check-list">${groupChecks(view.platform?.automaticGroupIds || [], 'automaticGroupIds')}</div><p class="muted">A faixa de preço não comprova desconto. Produtos incompatíveis, leituras incompletas e envios incertos ficam sem publicação automática. “Pausar envios” interrompe os envios dos dois modos.</p><button type="submit" class="secondary">Salvar modo de envio</button></form>`,
-    );
-    const automaticForm = $('automaticForm');
-    bindSaveFeedback(automaticForm, 'Salvar modo de envio');
-    automaticForm.onsubmit = (e) => {
-      e.preventDefault();
-      act(e.submitter, async () => {
-        const submittedValues = JSON.stringify([...new FormData(automaticForm)]);
-        const enabled = automaticForm.elements.enabled.checked;
-        const groupIds = [
-          ...automaticForm.querySelectorAll('[name=automaticGroupIds]:checked'),
-        ].map((c) => c.value);
-        await api('/api/platform/automatic', { enabled, groupIds });
-        await refresh(true);
-        if (submittedValues === JSON.stringify([...new FormData(automaticForm)]))
-          markSaved(automaticForm, 'Salvo');
-        toast(
-          enabled
-            ? 'Pesquisa e envio automático ligados nos grupos selecionados.'
-            : 'Envio automático desligado. As sugestões continuam disponíveis para revisão.',
-        );
-      });
-    };
     bindSaveFeedback(form, 'Salvar tema');
     form.onsubmit = (e) => {
       e.preventDefault();
@@ -915,7 +560,7 @@ function renderSettings() {
         });
         settingsRendered = false;
         await refresh(true);
-        toast('Tema salvo. Será usado nos próximos ciclos de busca.');
+        toast('Tema salvo. Será usado nas próximas buscas e nos links adicionados.');
       });
     };
     $('resetTopic').onclick = () => {
@@ -949,7 +594,7 @@ function renderSettings() {
   }
 }
 function groupForm(g) {
-  return `<form class="settings-card" data-group-form="${esc(g.id)}"><h3>${esc(g.name)}</h3><label class="check"><input name="enabled" type="checkbox" ${g.enabled ? 'checked' : ''}> Receber ofertas neste grupo</label><div class="fields-row"><label class="field-label">Início<input name="start" type="time" required value="${time(g.start_minute)}"></label><label class="field-label">Fim<input name="end" type="time" required value="${time(g.end_minute)}"></label></div><label>Intervalo entre envios (minutos)<input name="interval" type="number" min="1" max="1440" required value="${g.interval_minutes}"></label><p class="muted">Alterar as regras invalida aprovações antigas deste grupo. As ofertas precisarão de nova revisão.</p><button type="submit" class="secondary">Salvar grupo</button></form>`;
+  return `<form class="settings-card" data-group-form="${esc(g.id)}"><h3>${esc(g.name)}</h3><label class="check"><input name="enabled" type="checkbox" ${g.enabled ? 'checked' : ''}> Enviar ofertas a este grupo</label><div class="fields-row"><label class="field-label">Início<input name="start" type="time" required value="${time(g.start_minute)}"></label><label class="field-label">Fim<input name="end" type="time" required value="${time(g.end_minute)}"></label></div><label>Intervalo entre envios (minutos)<input name="interval" type="number" min="1" max="1440" required value="${g.interval_minutes}"></label><p class="muted">Alterar as regras cancela os envios agendados deste grupo; eles são reavaliados automaticamente.</p><button type="submit" class="secondary">Salvar grupo</button></form>`;
 }
 function bindGroups() {
   document.querySelectorAll('[data-group-form]').forEach((form) => {
@@ -988,14 +633,7 @@ document.querySelectorAll('[data-settings-tab]').forEach(
     (b.onclick = () => {
       settingsTab = b.dataset.settingsTab;
       renderSettings();
-    }),
-);
-document.querySelectorAll('[data-filter],[data-quick-filter]').forEach(
-  (b) =>
-    (b.onclick = () => {
-      filter = b.dataset.filter || b.dataset.quickFilter;
-      page = 0;
-      renderOffers();
+      settingsRendered = true;
     }),
 );
 document.querySelector('[data-open-queue]').onclick = () => navigate('deliveries');
@@ -1027,104 +665,33 @@ $('deliveryPrevious').onclick = (e) =>
     deliveryCursor = deliveryCursors.pop() ?? null;
     await refresh(true);
   });
-$('searchInput').oninput = $('storeFilter').onchange = () => {
-  page = 0;
-  renderOffers();
-};
-$('previousPage').onclick = () => {
-  page--;
-  renderOffers();
-};
-$('nextPage').onclick = () => {
-  page++;
-  renderOffers();
-};
-$('offerRows').addEventListener('change', (e) => {
-  const id = Number(e.target.dataset.select);
-  if (!id) return;
-  const item = items.find((i) => i.id === id);
-  if (e.target.checked) {
-    if (!item.suggestedGroups?.length && !selected.get(id)?.groupIds.length) {
-      e.target.checked = false;
-      openDetail(item);
-      return;
-    }
-    selected.set(id, { offerId: id, groupIds: selected.get(id)?.groupIds || item.suggestedGroups });
-  } else selected.delete(id);
-  renderOffers();
-});
-$('selectPage').onchange = () => {
-  const checked = $('selectPage').checked;
-  for (const i of visibleItems().filter((v) => v.ready && v.id)) {
-    if (checked && i.suggestedGroups?.length)
-      selected.set(i.id, {
-        offerId: i.id,
-        groupIds: selected.get(i.id)?.groupIds || i.suggestedGroups,
-      });
-    else if (!checked) selected.delete(i.id);
-  }
-  renderOffers();
-  if (checked && visibleItems().some((i) => i.ready && !i.suggestedGroups?.length))
-    toast('Algumas ofertas precisam de grupos de destino. Abra os detalhes para escolher.', true);
-};
-$('clearSelection').onclick = () => {
-  selected.clear();
-  renderOffers();
-};
-$('newSuggestions').onclick = () => {
-  selected.clear();
-  if (pendingItems) items = pendingItems;
-  pendingItems = null;
-  $('newSuggestions').hidden = true;
-  renderOffers();
-};
-$('newManual').onclick = (e) => act(e.currentTarget, () => openDetail());
-$('pauseButton').onclick = (e) =>
+$('operationButton').onclick = (e) =>
   act(e.currentTarget, async () => {
-    await api('/api/publication/pause', { paused: !view.publicationPaused });
+    const active = !view.platform?.operationActive;
+    if (active && setupStep()) throw new Error(setupStep()[0]);
+    await api('/api/operation', { active });
     await refresh(true);
     toast(
-      view.publicationPaused
-        ? 'Envios pausados. A busca continua independente.'
-        : 'Envios retomados. Apenas ofertas aprovadas podem sair.',
+      active
+        ? 'Operação iniciada: busca, leitura e envios automáticos.'
+        : 'Operação pausada. Nenhuma nova busca, leitura ou envio será iniciado.',
     );
   });
-$('searchToggle').onclick = (e) =>
-  act(e.currentTarget, async () => {
-    if (
-      !view.platform.searchEnabled &&
-      (!view.platform.bridgeConnected ||
-        !view.platform.topics.some((t) => t.enabled) ||
-        !view.platform.connections.some((c) => c.state === 'ready'))
-    )
-      throw new Error('Conecte o navegador, valide uma loja e configure ao menos um tema ativo.');
-    await api('/api/platform/search', { enabled: !view.platform.searchEnabled });
+$('linkForm').onsubmit = (e) => {
+  e.preventDefault();
+  act(e.submitter, async () => {
+    const f = $('linkForm').elements;
+    if (!f.topicId.value) throw new Error('Crie um tema ativo antes de adicionar links.');
+    await api('/api/links', { productUrl: f.productUrl.value, topicId: Number(f.topicId.value) });
+    f.productUrl.value = '';
     await refresh(true);
-    toast(view.platform.searchEnabled ? 'Busca contínua ativada.' : 'Novas buscas pausadas.');
+    toast(
+      view.platform?.operationActive
+        ? 'Link adicionado. O navegador lerá o produto e aplicará as regras do tema.'
+        : 'Link adicionado. A leitura começa quando a operação for iniciada.',
+    );
   });
-$('reviewBatch').onclick = (e) => act(e.currentTarget, previewBatch);
-$('confirmBatch').onclick = (e) =>
-  act(e.currentTarget, async () => {
-    try {
-      const r = await api('/api/review/approve', {
-        id: batch.id,
-        token: batch.token,
-        confirmed: true,
-      });
-      $('batchDialog').close();
-      selected.clear();
-      await refresh(true);
-      toast(`${r.count} envio(s) aprovado(s). Acompanhe na área Envios.`);
-    } catch (error) {
-      if (error.code === 'publication_review_changed') batch = null;
-      $('batchError').textContent =
-        error.code === 'publication_review_changed'
-          ? 'O lote mudou. Volte e confira uma nova prévia antes de aprovar.'
-          : error.message;
-      $('batchError').hidden = false;
-      throw error;
-    }
-  });
+};
 $('closeToast').onclick = () => ($('toast').hidden = true);
 document.addEventListener('click', (e) => {
   const close = e.target.closest('[data-close]');
@@ -1132,23 +699,15 @@ document.addEventListener('click', (e) => {
   const setupAction = e.target.closest('[data-go-settings]');
   if (setupAction) {
     settingsTab = setupAction.dataset.goSettings || 'connections';
+    settingsRendered = false;
     navigate('settings');
-  }
-  const detail = e.target.closest('[data-detail]');
-  if (detail) {
-    const [type, id] = detail.dataset.detail.split(':');
-    act(detail, () =>
-      openDetail(
-        items.find((i) => (type === 'offer' ? i.id === Number(id) : i.captureId === Number(id))),
-      ),
-    );
   }
   const cancel = e.target.closest('[data-cancel]');
   if (cancel)
     act(cancel, async () => {
       await api(`/api/queue/${cancel.dataset.cancel}/cancel`, {});
       await refresh(true);
-      toast('Envio cancelado. A oferta pode ser revisada novamente.');
+      toast('Envio cancelado.');
     });
   const retry = e.target.closest('[data-retry]');
   if (retry)
@@ -1183,42 +742,9 @@ window.addEventListener('message', (event) => {
     setTimeout(() => refresh(), 1500);
   }
 });
-function receiveCapture() {
-  if (!location.hash.startsWith('#browser-capture=')) return;
-  const raw = location.hash.slice(17);
-  history.replaceState(null, '', location.pathname + location.search);
-  try {
-    if (raw.length > CAPTURE_PROTOCOL.maxFragmentChars) throw new Error();
-    const data = JSON.parse(decodeURIComponent(raw));
-    if (
-      data.version !== CAPTURE_PROTOCOL.version ||
-      !Array.isArray(data.items) ||
-      !data.items.length ||
-      data.items.length > CAPTURE_PROTOCOL.maxItems
-    )
-      throw new Error();
-    packet = data;
-    $('capturePreview').innerHTML = data.items
-      .map((i) => `<li>${esc(String(i?.title || 'Produto').slice(0, 500))}</li>`)
-      .join('');
-    showDialog('captureDialog');
-  } catch {
-    toast('Captura inválida. Use a extensão na página da loja.', true);
-  }
-}
-$('confirmCapture').onclick = (e) =>
-  act(e.currentTarget, async () => {
-    await api('/api/browser-import/capture', { packet, confirmed: true });
-    packet = null;
-    $('captureDialog').close();
-    await refresh(true);
-    toast('Capturas adicionadas à revisão.');
-  });
-window.addEventListener('hashchange', receiveCapture);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) clearTimeout(timer);
   else refresh().then(schedule);
 });
 await refresh();
 schedule();
-receiveCapture();

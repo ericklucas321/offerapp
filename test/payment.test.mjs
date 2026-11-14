@@ -1,13 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { snapshotFromDocument, listingId, cleanProductUrl } from '../src/shared/market-parser.mjs';
-import { validateBrowserCapture, captureItem } from '../src/shared/capture-contract.mjs';
-import { Store } from '../src/infrastructure/repository.mjs';
-import { Offers } from '../src/application/offers.mjs';
-import { PublicationPolicy } from '../src/domain/publication.mjs';
+import { fixture } from './helpers.mjs';
 const url = 'https://produto.mercadolivre.com.br/MLB-123456789-fixture';
 test('seletor de vendedor em pdp_filters mantém identidade e variante no link', () => {
   const url =
@@ -49,19 +43,11 @@ test('menor total confirmado usa Pix e ignora parcelas, preço antigo e promoç�
   );
   assert.equal(snapshot.priceCents, 99900);
   assert.equal(snapshot.priceCondition, 'Pix');
-  assert.equal(
-    validateBrowserCapture({ version: 1, items: [captureItem(snapshot, 'product')] }).length,
-    1,
-  );
 });
 test('boleto mais barato vence Pix e mantém meio de pagamento', () => {
   const snapshot = snapshotFromDocument(doc([total('99', 'Pix'), total('95', 'Boleto')]), url);
   assert.equal(snapshot.priceCents, 9500);
   assert.equal(snapshot.priceCondition, 'Boleto');
-  assert.equal(
-    validateBrowserCapture({ version: 1, items: [captureItem(snapshot, 'product')] }).length,
-    1,
-  );
 });
 test('preço condicionado a elegibilidade não vira preço geral', () => {
   const snapshot = snapshotFromDocument(
@@ -107,28 +93,12 @@ test('catálogo confirma identidade pelo número público do anúncio', () => {
     'MLB123456789',
   );
 });
-test('mensagem mantém condição de pagamento ao editar observação e aprovação registra a mesma mensagem', (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'offer-payment-'));
-  const store = new Store({ dataDir: dir });
-  t.after(() => {
-    store.close();
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
-  const policy = new PublicationPolicy({ store }),
-    offers = new Offers({ store, policy });
-  const snapshot = snapshotFromDocument(doc([total('999', 'Pix')]), url);
-  offers.capture({ version: 1, items: [captureItem(snapshot, 'product')] }, true);
-  const offer = offers.prepare(store.captures()[0].id, {
-    affiliateUrl: 'https://meli.la/fixture',
-    affiliateConfirmed: true,
-    note: 'Confira as cores.',
-  });
-  const preview = offers.preview(offer.id);
-  assert.match(preview.message, /no Pix/);
-  assert.match(preview.message, /Confira as cores/);
-  assert.match(preview.message, /999,00/);
-  const delivery = store.enqueue(offer.id, '123@g.us');
-  store.approveDelivery(delivery.id, store.getOffer(offer.id));
-  assert.equal(store.listDeliveries()[0].approved_message, preview.message);
-  assert.equal(JSON.parse(store.listDeliveries()[0].approved_metadata).priceCondition, 'Pix');
+test('mensagem agendada carrega a condição de pagamento lida pelo navegador', (t) => {
+  const { store, platform, product } = fixture(t);
+  product({ priceCondition: 'Pix' });
+  platform.automation.tick();
+  const [delivery] = store.listDeliveries();
+  assert.match(delivery.approved_message, /Pix/);
+  assert.match(delivery.approved_message, /100,00/);
+  assert.equal(JSON.parse(delivery.approved_metadata).priceCondition, 'Pix');
 });
