@@ -252,8 +252,24 @@ export function extractMarketDocument() {
     main.querySelector('.ui-pdp-container__col.col-2') ||
     main;
   const purchaseText = purchase.innerText || '';
+  // Catalog pages list other sellers (each with its own buy button) inside the purchase column.
+  // Only the button of the selected offer or of the main buy box speaks for this listing.
+  const otherOffers = '.ui-pdp-buy-box-offers__offer-list-item,.ui-pdp-other-sellers,.poly-card';
   const buyButtons = Array.from(purchase.querySelectorAll('button,a[role="button"]')).filter(
-    (e) => rendered(e) && /^comprar agora$/i.test(e.innerText.trim()),
+    (e) =>
+      rendered(e) &&
+      /^comprar agora$/i.test(e.innerText.trim()) &&
+      (selectedOffer || !e.closest(otherOffers)),
+  );
+  const stockSignals = [
+    /estoque dispon[ií]vel/i.test(purchaseText) && 'Estoque disponível',
+    /[uú]ltim[ao]s? dispon[ií]ve(?:l|is)/i.test(purchaseText) && 'Último disponível',
+    /\(?\+?\d+\s+dispon[ií]veis\)?/i.test(purchaseText) && 'Quantidade disponível',
+  ].filter(Boolean);
+  const schemaInStock = schemas.some((sc) =>
+    (Array.isArray(sc.offers) ? sc.offers : sc.offers ? [sc.offers] : []).some((o) =>
+      /InStock/i.test(String(o?.availability || '')),
+    ),
   );
   const variants = Array.from(
     main.querySelectorAll(
@@ -297,14 +313,17 @@ export function extractMarketDocument() {
     variants,
     variationId,
     stock:
-      /estoque dispon[ií]vel/i.test(purchaseText) &&
+      (stockSignals.length > 0 || schemaInStock) &&
       !/(?:sem estoque|indispon[ií]vel|an[uú]ncio pausado)/i.test(purchaseText),
+    stockSignals,
+    schemaInStock,
+    buyButtonCount: buyButtons.length,
     stockUnavailable:
       /(?:sem estoque|indispon[ií]vel|an[uú]ncio pausado|n[aã]o podemos enviar este produto)/i.test(
         purchaseText,
       ),
     buyEnabled:
-      buyButtons.length === 1 &&
+      buyButtons.length >= 1 &&
       !buyButtons[0].disabled &&
       buyButtons[0].getAttribute('aria-disabled') !== 'true',
     priceContext: main.querySelector('.ui-pdp-price')?.innerText || prices[0]?.context || '',
@@ -377,7 +396,10 @@ export function snapshotFromDocument(doc, requestedUrl, now = Date.now()) {
       url: cleanProductUrl(requestedUrl),
       identityVerified: true,
       stockTextObserved: doc.stock,
+      stockSignals: doc.stockSignals || [],
+      schemaInStock: Boolean(doc.schemaInStock),
       buyEnabled: doc.buyEnabled,
+      buyButtonCount: doc.buyButtonCount ?? null,
       variant,
       priceCondition: condition,
     },

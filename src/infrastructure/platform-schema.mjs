@@ -1,3 +1,4 @@
+import { extractProductKey } from '../domain/messages.mjs';
 export function migratePlatform(db) {
   if (db.prepare('SELECT 1 FROM schema_migrations WHERE version=3').get()) return;
   db.exec('BEGIN IMMEDIATE');
@@ -88,6 +89,117 @@ export function migrateOperation(db) {
       "INSERT INTO settings(key,value) VALUES('operation_active',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
     ).run(String(active));
     db.prepare('INSERT INTO schema_migrations VALUES(4,?)').run(new Date().toISOString());
+    db.exec('COMMIT');
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+// Version 5: one row per browser read with the decision taken and why, for auditing.
+// Reads done before this version are rebuilt from the jobs and observations still stored.
+export function migrateReads(db) {
+  if (db.prepare('SELECT 1 FROM schema_migrations WHERE version=5').get()) return;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`
+      CREATE TABLE product_reads (
+        id INTEGER PRIMARY KEY, recorded_at TEXT NOT NULL, job_id INTEGER, kind TEXT NOT NULL,
+        topic_id INTEGER, marketplace TEXT NOT NULL, product_key TEXT NOT NULL DEFAULT '',
+        variant TEXT NOT NULL DEFAULT '', product_url TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL DEFAULT '', price_cents INTEGER, price_condition TEXT NOT NULL DEFAULT '',
+        stock_status TEXT NOT NULL DEFAULT '', affiliate_url TEXT NOT NULL DEFAULT '',
+        offer_id INTEGER, decision TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',
+        diagnostics TEXT NOT NULL DEFAULT '{}'
+      ) STRICT;
+      CREATE INDEX idx_product_reads_decision ON product_reads(decision,id);
+    `);
+    const jobs = db
+      .prepare(
+        "SELECT * FROM browser_jobs WHERE state IN ('done','failed') AND kind IN ('product','validate','refresh') ORDER BY id",
+      )
+      .all();
+    const insert = db.prepare(
+      `INSERT INTO product_reads(recorded_at,job_id,kind,topic_id,marketplace,product_key,variant,product_url,title,price_cents,price_condition,stock_status,affiliate_url,offer_id,decision,reason,diagnostics)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'{"rebuilt":true}')`,
+    );
+    for (const job of jobs) {
+      const url = JSON.parse(job.payload).productUrl || '';
+      const at = JSON.parse(job.result || '{}').completedAt || job.created_at;
+      let key = '';
+      try {
+        key = extractProductKey(job.marketplace, url) || '';
+      } catch {
+        key = '';
+      }
+      if (job.state === 'failed') {
+        insert.run(
+          at,
+          job.id,
+          job.kind,
+          job.topic_id,
+          job.marketplace,
+          key,
+          '',
+          url,
+          '',
+          null,
+          '',
+          '',
+          '',
+          null,
+          'failed',
+          job.error || 'Leitura não concluída',
+        );
+        continue;
+      }
+      const observation = db
+        .prepare(
+          'SELECT * FROM platform_observations WHERE marketplace=? AND product_key=? ORDER BY observed_at DESC LIMIT 1',
+        )
+        .get(job.marketplace, key);
+      const offer = db
+        .prepare(
+          "SELECT * FROM offers WHERE marketplace=? AND product_key=? AND source='browser' ORDER BY id LIMIT 1",
+        )
+        .get(job.marketplace, key);
+      const topic = job.topic_id && db.prepare('SELECT * FROM topics WHERE id=?').get(job.topic_id);
+      const price = observation?.price_cents ?? offer?.price_cents ?? null;
+      const outOfRange =
+        topic &&
+        price != null &&
+        (price < topic.min_cents || (topic.max_cents !== null && price > topic.max_cents));
+      const reason = offer
+        ? 'Oferta registrada'
+        : !observation
+          ? 'Sem dados da leitura'
+          : observation.stock_status !== 'available'
+            ? observation.stock_status === 'unavailable'
+              ? 'Produto indisponível'
+              : 'Estoque não confirmado na página'
+            : outOfRange
+              ? 'Preço fora da faixa do tema'
+              : 'Sem oferta';
+      insert.run(
+        at,
+        job.id,
+        job.kind,
+        job.topic_id,
+        job.marketplace,
+        key,
+        observation?.variant || offer?.variant || '',
+        url,
+        offer?.title || '',
+        price,
+        observation?.price_condition || '',
+        observation?.stock_status || '',
+        offer?.affiliate_url || '',
+        offer?.id ?? null,
+        offer ? 'offer' : 'discarded',
+        `${reason} (reconstruído de versão anterior)`,
+      );
+    }
+    db.prepare('INSERT INTO schema_migrations VALUES(5,?)').run(new Date().toISOString());
     db.exec('COMMIT');
   } catch (error) {
     if (db.isTransaction) db.exec('ROLLBACK');

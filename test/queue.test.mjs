@@ -72,7 +72,7 @@ test('reinício preserva oferta, entrega agendada, grupo e mensagem', (t) => {
     );
     assert.equal(
       restarted.db.prepare('SELECT max(version) AS v FROM schema_migrations').get().v,
-      4,
+      5,
     );
     assert.equal(restarted.db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
   } finally {

@@ -51,13 +51,16 @@ let section = 'operation',
   settingsRendered = false,
   deliveryFilter = 'active',
   deliveryCursor = null,
+  auditFilter = 'all',
+  auditCursor = null,
   polling = false,
   refreshPromise = null,
   timer,
   extensionId,
   pairingUntil = 0,
   toastTimer;
-const deliveryCursors = [];
+const deliveryCursors = [],
+  auditCursors = [];
 function toast(message, bad = false) {
   clearTimeout(toastTimer);
   $('toastText').textContent = message;
@@ -211,7 +214,8 @@ async function navigate(next) {
   document
     .querySelectorAll('[data-section]')
     .forEach((b) => b.setAttribute('aria-current', b.dataset.section === next ? 'page' : 'false'));
-  for (const s of ['operation', 'deliveries', 'settings']) $(s + 'View').hidden = s !== next;
+  for (const s of ['operation', 'deliveries', 'audit', 'settings'])
+    $(s + 'View').hidden = s !== next;
   if (next === 'settings') settingsRendered = false;
   window.scrollTo(0, 0);
   await refresh();
@@ -232,6 +236,10 @@ async function refresh(force = false) {
   const current = section;
   try {
     const query = new URLSearchParams({ section: current });
+    if (current === 'audit') {
+      query.set('filter', auditFilter);
+      if (auditCursor) query.set('before', auditCursor);
+    }
     if (current === 'deliveries') {
       query.set('filter', deliveryFilter);
       query.set('group', $('deliveryGroup').value || 'all');
@@ -243,6 +251,7 @@ async function refresh(force = false) {
     header();
     if (current === 'operation') renderOperation();
     if (current === 'deliveries') renderDeliveries();
+    if (current === 'audit') renderAudit();
     if (current === 'settings' && !settingsRendered) {
       renderSettings();
       settingsRendered = true;
@@ -307,6 +316,64 @@ function renderDeliveries() {
     `${rows.length} envio(s) nesta página · ${view.pagination?.total || 0} no total`;
   $('deliveryPrevious').disabled = deliveryCursors.length === 0;
   $('deliveryNext').disabled = !view.pagination?.nextCursor;
+}
+const decisionLabels = {
+  offer: 'Oferta',
+  discarded: 'Descartado',
+  failed: 'Falha na leitura',
+  search: 'Busca',
+  refresh: 'Releitura antes do envio',
+  validate: 'Teste de conexão',
+};
+const outcomeLabels = {
+  sent: 'Enviado',
+  queued: 'Na fila',
+  waiting: 'Aguardando vez',
+  blocked: 'Não será enviado',
+};
+const stockLabels = {
+  available: 'Em estoque',
+  unavailable: 'Indisponível',
+  unknown: 'Estoque não confirmado',
+};
+function diagnosticsText(d) {
+  if (!d || !Object.keys(d).length || d.rebuilt) return '';
+  const parts = [];
+  if (Array.isArray(d.stockSignals))
+    parts.push(`sinais de estoque: ${d.stockSignals.join(', ') || 'nenhum'}`);
+  if ('schemaInStock' in d)
+    parts.push(`dados estruturados: ${d.schemaInStock ? 'InStock' : 'não'}`);
+  if ('buyButtonCount' in d && d.buyButtonCount !== null)
+    parts.push(`botões "Comprar agora": ${d.buyButtonCount}`);
+  if ('buyEnabled' in d) parts.push(`compra habilitada: ${d.buyEnabled ? 'sim' : 'não'}`);
+  if (d.code) parts.push(`código: ${d.code}`);
+  return parts.join(' · ');
+}
+function renderAudit() {
+  document
+    .querySelectorAll('[data-audit-filter]')
+    .forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.auditFilter === auditFilter)));
+  const c = view.counts || {};
+  $('auditCounts').textContent =
+    `${c.offer || 0} ofertas · ${c.discarded || 0} descartados · ${c.failed || 0} falhas · ${c.search || 0} buscas`;
+  const reads = view.reads || [];
+  $('auditRows').innerHTML = reads.length
+    ? reads
+        .map((r) => {
+          const outcome = r.outcome?.state in outcomeLabels ? r.outcome : null;
+          const diag = diagnosticsText(r.diagnostics);
+          const title =
+            r.kind === 'search' ? `Busca: ${r.title}` : r.title || r.productKey || r.productUrl;
+          return `<article class="delivery-row audit-row"><div><strong>${safeUrl(r.productUrl) ? `<a href="${safeUrl(r.productUrl)}" target="_blank" rel="noopener">${esc(title)}</a>` : esc(title)}</strong><small>${esc(names[r.marketplace] || r.marketplace)}${r.topic ? ' · ' + esc(r.topic) : ''}${r.productKey ? ' · ' + esc(r.productKey) : ''}</small>${r.affiliateUrl ? `<small>Link afiliado: ${esc(r.affiliateUrl)}</small>` : ''}</div><div>${r.priceCents == null ? '—' : money(r.priceCents)}<small>${esc(r.priceCondition || '')}${r.stockStatus ? ' · ' + esc(stockLabels[r.stockStatus] || r.stockStatus) : ''}</small><small>${date(r.recordedAt)}</small></div><div><span class="badge ${r.decision === 'failed' || r.decision === 'discarded' ? 'error' : r.decision === 'offer' ? '' : 'neutral'}">${esc(decisionLabels[r.decision] || r.decision)}</span><small>${esc(r.reason)}</small>${diag ? `<small class="muted">${esc(diag)}</small>` : ''}</div><div>${outcome ? `<span class="badge ${outcome.state === 'sent' ? '' : outcome.state === 'blocked' ? 'error' : 'neutral'}">${esc(outcomeLabels[outcome.state])}</span><small>${esc(outcome.detail)}${outcome.sentAt ? ' · ' + date(outcome.sentAt) : ''}</small>` : ''}</div></article>`;
+        })
+        .join('')
+    : empty(
+        'Nenhuma leitura neste filtro.',
+        'As leituras feitas pelo navegador aparecerão aqui com a decisão e o motivo.',
+      );
+  $('auditPageInfo').textContent = `${reads.length} registro(s) nesta página`;
+  $('auditPrevious').disabled = auditCursors.length === 0;
+  $('auditNext').disabled = !view.pagination?.nextCursor;
 }
 function groupChecks(ids, name = 'destinations', eligible = null) {
   return (
@@ -663,6 +730,26 @@ $('deliveryNext').onclick = (e) =>
 $('deliveryPrevious').onclick = (e) =>
   act(e.currentTarget, async () => {
     deliveryCursor = deliveryCursors.pop() ?? null;
+    await refresh(true);
+  });
+document.querySelectorAll('[data-audit-filter]').forEach(
+  (b) =>
+    (b.onclick = () => {
+      auditFilter = b.dataset.auditFilter;
+      auditCursor = null;
+      auditCursors.length = 0;
+      refresh(true);
+    }),
+);
+$('auditNext').onclick = (e) =>
+  act(e.currentTarget, async () => {
+    auditCursors.push(auditCursor);
+    auditCursor = view.pagination.nextCursor;
+    await refresh(true);
+  });
+$('auditPrevious').onclick = (e) =>
+  act(e.currentTarget, async () => {
+    auditCursor = auditCursors.pop() ?? null;
     await refresh(true);
   });
 $('operationButton').onclick = (e) =>

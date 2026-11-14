@@ -121,6 +121,14 @@ export function createServer({ store, publisher, root, platform }) {
         daily: store.dailyStats(),
         rules: RULES,
         ...(section === 'operation' ? { links: platform.links() } : {}),
+        ...(section === 'audit'
+          ? platform.audit({
+              filter: url.searchParams.get('filter') || 'all',
+              before: url.searchParams.has('before')
+                ? Number(url.searchParams.get('before'))
+                : null,
+            })
+          : {}),
         ...(section === 'deliveries'
           ? store.deliveryPage({
               filter: url.searchParams.get('filter') || 'all',
@@ -139,6 +147,14 @@ export function createServer({ store, publisher, root, platform }) {
           return reply(res, 200, { ok: true, version: VERSION, queue: store.queueStats() });
         if (route === '/api/view')
           return reply(res, 200, await view(url.searchParams.get('section') || 'operation'));
+        if (route === '/api/audit.csv') {
+          res.writeHead(200, {
+            'content-type': 'text/csv; charset=utf-8',
+            'cache-control': 'no-store',
+            'content-disposition': `attachment; filename=offer-auditoria-${new Date().toISOString().slice(0, 10)}.csv`,
+          });
+          return res.end(platform.auditCsv());
+        }
         if (route === '/api/whatsapp/groups')
           return reply(res, 200, { ok: true, groups: await publisher.groups() });
       }

@@ -8,7 +8,7 @@ Execute `INSTALAR.bat` na primeira instalação e `INICIAR.bat` para abrir o apl
 
 ## Configurar e usar
 
-1. Em **Configurações → Conexões**, conecte o WhatsApp e a extensão do navegador. A extensão atual é a **0.4.0**: extraia o download, carregue a pasta em `chrome://extensions` ou `edge://extensions` e clique **Conectar extensão** no painel. Depois de atualizar os arquivos, recarregue a extensão.
+1. Em **Configurações → Conexões**, conecte o WhatsApp e a extensão do navegador. A extensão atual é a **0.4.1**: extraia o download, carregue a pasta em `chrome://extensions` ou `edge://extensions` e clique **Conectar extensão** no painel. Depois de atualizar os arquivos, recarregue a extensão.
 2. Valide cada loja com um produto real, usando sua conta afiliada conectada no navegador.
 3. Em **Grupos**, habilite os grupos que podem receber ofertas e defina horários e intervalo. Os horários usam Brasília. Início igual ao fim permite 24 horas.
 4. Em **Temas e preços**, defina palavras-chave, lojas, faixa de preço e grupos de destino.
@@ -28,6 +28,8 @@ Instalação nova começa pausada. Ao reiniciar, o aplicativo mantém o estado e
 - Cada grupo tem horário e intervalo próprios. Não há teto diário de publicações.
 - O mesmo produto e variante só podem se repetir no grupo após 72 horas, salvo queda adicional de 10%.
 - Resultado incerto exige conferir o grupo antes de tentar novamente. Não há repetição automática desse envio.
+
+Em **Auditoria** aparece cada leitura feita pelo navegador: preço, condição, estoque, link afiliado, a decisão (oferta, descartado, falha), o motivo e a situação atual de envio. **Exportar CSV** baixa tudo para planilha.
 
 Acompanhe a fila e o histórico em **Envios**. Mudanças nas regras do grupo cancelam seus envios agendados, que são reavaliados.
 

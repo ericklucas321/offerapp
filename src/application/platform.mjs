@@ -197,6 +197,26 @@ export class Platform {
         .get().n,
     };
   }
+  recordRead(job, fields) {
+    let productKey = '',
+      productUrl = '';
+    try {
+      productUrl = JSON.parse(job.payload).productUrl || '';
+      productKey = productUrl ? extractProductKey(job.marketplace, productUrl) || '' : '';
+    } catch {
+      productKey = '';
+    }
+    this.store.recordRead({
+      recordedAt: new Date(this.now()).toISOString(),
+      jobId: job.id,
+      kind: job.kind,
+      topicId: job.topic_id,
+      marketplace: job.marketplace,
+      productKey,
+      productUrl,
+      ...fields,
+    });
+  }
   // A pasted link becomes the same product read a topic search would create; the topic's
   // keywords, stores, price range and groups decide whether it is sent.
   addLink({ productUrl, topicId }) {
@@ -251,42 +271,174 @@ export class Platform {
     if (!offer)
       return {
         state: 'blocked',
-        detail: 'Produto indisponível ou fora da faixa de preço do tema',
+        detail: this.store.readForJob(job.id)?.reason || 'Produto não virou oferta',
       };
-    const delivery = this.store
-      .prepare(
-        "SELECT state FROM deliveries WHERE offer_id=? ORDER BY CASE state WHEN 'sent' THEN 0 WHEN 'sending' THEN 1 WHEN 'queued' THEN 2 WHEN 'uncertain' THEN 3 ELSE 4 END LIMIT 1",
-      )
-      .get(offer.id);
-    if (delivery?.state === 'sent') return { state: 'sent', detail: 'Enviado', title: offer.title };
-    if (['queued', 'sending'].includes(delivery?.state))
-      return { state: 'queued', detail: 'Na fila de envios', title: offer.title };
-    if (delivery?.state === 'uncertain')
+    return { ...this.offerStatus(offer, topic), title: offer.title };
+  }
+  // Current send outcome of an offer, with the reason it was or was not sent.
+  offerStatus(offer, topic) {
+    const groupName = (id) => this.groups().find((g) => g.id === id)?.name || id;
+    const deliveries = this.store
+      .prepare('SELECT * FROM deliveries WHERE offer_id=? ORDER BY id DESC')
+      .all(offer.id);
+    const sent = deliveries.filter((d) => d.state === 'sent');
+    if (sent.length)
       return {
-        state: 'blocked',
-        detail: 'Resultado incerto; confira em Envios',
-        title: offer.title,
+        state: 'sent',
+        detail: `Enviado para ${sent.map((d) => groupName(d.destination)).join(', ')}`,
+        sentAt: sent[0].sent_at,
       };
-    const groups = (topic?.groupIds || []).filter((id) =>
+    const active = deliveries.find((d) => ['queued', 'sending'].includes(d.state));
+    if (active)
+      return {
+        state: 'queued',
+        detail: `Na fila para ${groupName(active.destination)}${active.last_error ? ` · ${active.last_error}` : ''}`,
+      };
+    if (deliveries.some((d) => d.state === 'uncertain'))
+      return { state: 'blocked', detail: 'Resultado incerto; confira em Envios' };
+    const topics = topic
+      ? [topic]
+      : this.topics().filter((t) =>
+          this.store
+            .prepare('SELECT 1 FROM offer_topics WHERE offer_id=? AND topic_id=?')
+            .get(offer.id, t.id),
+        );
+    const groups = [...new Set(topics.flatMap((t) => t.groupIds))].filter((id) =>
       this.groups().some((g) => g.id === id && g.enabled),
     );
     const matching = groups.filter((id) => automaticTopic(this.store, offer, id));
     if (!matching.length)
       return {
         state: 'blocked',
-        detail: groups.length
-          ? 'Fora do tema: palavras-chave, loja ou preço não conferem'
-          : 'Nenhum grupo habilitado neste tema',
-        title: offer.title,
+        detail: !topics.length
+          ? 'Sem tema associado'
+          : groups.length
+            ? 'Fora do tema: palavras-chave, loja ou preço não conferem'
+            : 'Nenhum grupo habilitado neste tema',
       };
     const reasons = matching.map((id) => this.policy.ready(offer, id));
-    if (reasons.every((r) => !r.allowed))
-      return { state: 'blocked', detail: reasons[0].reason, title: offer.title };
+    if (reasons.every((r) => !r.allowed)) return { state: 'blocked', detail: reasons[0].reason };
+    const cancelled = deliveries.find((d) => d.state === 'cancelled' && d.last_error);
     return {
       state: 'waiting',
-      detail: 'Aguardando horário e intervalo do grupo',
-      title: offer.title,
+      detail: `Aguardando a vez no grupo (horário, intervalo e uma oferta por vez)${cancelled ? ` · último cancelamento: ${cancelled.last_error}` : ''}`,
     };
+  }
+  audit({ filter = 'all', before = null, limit = 50 } = {}) {
+    const filters = {
+      all: "decision!='search'",
+      offer: "decision='offer'",
+      sent: "decision='offer' AND EXISTS (SELECT 1 FROM deliveries d WHERE d.offer_id=r.offer_id AND d.state='sent')",
+      discarded: "decision='discarded'",
+      failed: "decision='failed'",
+      search: "decision='search'",
+      refresh: "decision IN ('refresh','validate')",
+    };
+    requireValue(
+      Object.hasOwn(filters, filter) &&
+        Number.isSafeInteger(limit) &&
+        limit > 0 &&
+        limit <= 20000 &&
+        (before === null || (Number.isSafeInteger(before) && before > 0)),
+    );
+    const topics = new Map(this.topics().map((t) => [t.id, t]));
+    const rows = this.store
+      .prepare(
+        `SELECT r.* FROM product_reads r WHERE ${filters[filter]} AND (? IS NULL OR r.id<?) ORDER BY r.id DESC LIMIT ?`,
+      )
+      .all(before, before, limit + 1);
+    const hasMore = rows.length > limit;
+    if (hasMore) rows.pop();
+    const counts = Object.fromEntries(
+      this.store
+        .prepare('SELECT decision,count(*) AS n FROM product_reads GROUP BY decision')
+        .all()
+        .map((c) => [c.decision, c.n]),
+    );
+    return {
+      reads: rows.map((r) => {
+        const offer = r.offer_id && this.store.getOffer(r.offer_id);
+        const outcome =
+          r.decision === 'offer' && offer
+            ? this.offerStatus(offer, topics.get(r.topic_id))
+            : { state: r.decision === 'failed' ? 'failed' : 'none', detail: '' };
+        return {
+          id: r.id,
+          recordedAt: r.recorded_at,
+          kind: r.kind,
+          marketplace: r.marketplace,
+          topic: topics.get(r.topic_id)?.name || '',
+          productKey: r.product_key,
+          variant: r.variant,
+          productUrl: r.product_url,
+          title: r.title || offer?.title || '',
+          priceCents: r.price_cents,
+          priceCondition: r.price_condition,
+          stockStatus: r.stock_status,
+          affiliateUrl: r.affiliate_url || offer?.affiliate_url || '',
+          offerId: r.offer_id,
+          decision: r.decision,
+          reason: r.reason,
+          outcome,
+          diagnostics: JSON.parse(r.diagnostics || '{}'),
+        };
+      }),
+      counts,
+      pagination: { nextCursor: hasMore ? rows.at(-1).id : null },
+    };
+  }
+  auditCsv() {
+    const { reads } = this.audit({ filter: 'all', limit: 20000 });
+    const head = [
+      'lido_em',
+      'tipo',
+      'loja',
+      'tema',
+      'produto',
+      'codigo',
+      'variante',
+      'url',
+      'preco',
+      'condicao',
+      'estoque',
+      'link_afiliado',
+      'decisao',
+      'motivo',
+      'situacao_envio',
+      'detalhe_envio',
+      'enviado_em',
+      'diagnostico',
+    ];
+    const cell = (v) => {
+      const text = String(v ?? '');
+      return /[";\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+    };
+    const lines = reads.map((r) =>
+      [
+        r.recordedAt,
+        r.kind,
+        STORES[r.marketplace] || r.marketplace,
+        r.topic,
+        r.title,
+        r.productKey,
+        r.variant,
+        r.productUrl,
+        r.priceCents == null ? '' : (r.priceCents / 100).toFixed(2).replace('.', ','),
+        r.priceCondition,
+        r.stockStatus,
+        r.affiliateUrl,
+        r.decision,
+        r.reason,
+        r.outcome.state,
+        r.outcome.detail,
+        r.outcome.sentAt || '',
+        JSON.stringify(r.diagnostics),
+      ]
+        .map(cell)
+        .join(';'),
+    );
+    // BOM + semicolons so Excel in pt-BR opens it with accents and columns intact.
+    return '\ufeff' + [head.join(';'), ...lines].join('\r\n') + '\r\n';
   }
   addJob(marketplace, kind, payload, { topicId = null, deliveryId = null } = {}) {
     requireValue(Object.hasOwn(STORES, marketplace));
@@ -388,6 +540,11 @@ export class Platform {
         "UPDATE browser_jobs SET state='failed',error=? WHERE state='running' AND leased_until<?",
       )
       .run(LEASE_EXPIRED, now);
+    for (const { id } of expired)
+      this.recordRead(this.store.prepare('SELECT * FROM browser_jobs WHERE id=?').get(id), {
+        decision: 'failed',
+        reason: LEASE_EXPIRED,
+      });
     // One expired read is usually a closed tab or a sleeping computer, not a blocked account.
     // Suspend the store only after several consecutive expirations without any result.
     for (const { marketplace, kind } of expired) {
@@ -432,6 +589,11 @@ export class Platform {
       this.store
         .prepare("UPDATE browser_jobs SET state='failed',error=?,result=? WHERE id=?")
         .run(reason, JSON.stringify({ receiptHash }), id);
+      this.recordRead(job, {
+        decision: 'failed',
+        reason,
+        diagnostics: result.code ? { code: String(result.code).slice(0, 100) } : {},
+      });
       const productOnly =
         ['product', 'refresh'].includes(job.kind) &&
         [
@@ -472,6 +634,14 @@ export class Platform {
             if (!exists)
               this.addJob(job.marketplace, 'product', { productUrl }, { topicId: job.topic_id });
           }
+        const { keyword } = JSON.parse(job.payload);
+        this.recordRead(job, {
+          decision: 'search',
+          title: keyword,
+          reason: topic?.enabled
+            ? `${new Set(result.urls).size} produto(s) encontrado(s) para "${keyword}"`
+            : 'Tema desativado; resultados ignorados',
+        });
       } else this.observe(job, result);
       this.store.prepare("UPDATE browser_jobs SET state='done',result=? WHERE id=?").run(
         JSON.stringify({
@@ -524,7 +694,9 @@ export class Platform {
       !previous || Date.parse(previous.observed_at) <= Date.parse(o.observedAt),
       'browser_import_stale',
     );
-    let offer;
+    let offer,
+      created = false,
+      revised = false;
     if (job.kind === 'refresh') {
       const delivery = this.store
         .prepare('SELECT offer_id FROM deliveries WHERE id=?')
@@ -600,6 +772,7 @@ export class Platform {
           .run(delivery.id, job.id);
       }
       // Preserve the published offer and sent/uncertain history; the new revision is re-evaluated.
+      revised = true;
       offer = createObservedOffer({
         title: original.title,
         note: original.note === previous?.price_condition ? o.priceCondition : original.note,
@@ -691,6 +864,7 @@ export class Platform {
           ))
       ) {
         offer = createObservedOffer();
+        created = true;
       }
       if (offer && topic)
         this.store
@@ -699,6 +873,51 @@ export class Platform {
     }
     if (job.kind === 'validate')
       requireValue(o.stockStatus === 'available', 'stock_confirmation_required');
+    const money = (cents) => `R$ ${(cents / 100).toFixed(2).replace('.', ',')}`;
+    const stockReason =
+      o.stockStatus === 'unavailable'
+        ? 'Produto indisponível na página'
+        : 'Estoque não confirmado na página';
+    const decision =
+      job.kind === 'refresh'
+        ? {
+            decision: 'refresh',
+            reason: revised
+              ? 'Preço ou condição mudou; envio cancelado e oferta reavaliada'
+              : o.stockStatus !== 'available'
+                ? `${stockReason} antes do envio`
+                : 'Preço e estoque confirmados antes do envio',
+          }
+        : job.kind === 'validate'
+          ? { decision: 'validate', reason: 'Teste de conexão concluído' }
+          : o.stockStatus !== 'available'
+            ? { decision: 'discarded', reason: stockReason }
+            : !eligible
+              ? {
+                  decision: 'discarded',
+                  reason: `Preço ${money(o.priceCents)} fora da faixa do tema (${money(topic.min_cents)} a ${topic.max_cents === null ? 'sem limite' : money(topic.max_cents)})`,
+                }
+              : created
+                ? { decision: 'offer', reason: 'Nova oferta registrada' }
+                : offer?.published_at
+                  ? {
+                      decision: 'offer',
+                      reason: 'Já enviado; repetir só após 72 horas ou queda adicional de 10%',
+                    }
+                  : { decision: 'offer', reason: 'Oferta existente atualizada' };
+    this.recordRead(job, {
+      ...decision,
+      productKey: normalized.productKey,
+      variant: normalized.variant,
+      productUrl: normalized.productUrl,
+      title: o.title,
+      priceCents: o.priceCents,
+      priceCondition: o.priceCondition,
+      stockStatus: o.stockStatus,
+      affiliateUrl: normalized.affiliateUrl,
+      offerId: offer?.id ?? null,
+      diagnostics: o.evidence && typeof o.evidence === 'object' ? o.evidence : {},
+    });
     if (job.kind === 'validate')
       this.store
         .prepare(

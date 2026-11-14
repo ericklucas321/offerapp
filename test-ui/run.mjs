@@ -117,10 +117,39 @@ try {
     await page.locator('#deliveryRows').filter({ hasText: 'Sua fila está em dia' }).waitFor();
   });
 
+  await step('Auditoria lista a leitura do link com decisão e motivo', async () => {
+    fixture.store.setOperation(true);
+    const job = fixture.platform.claimJob();
+    fixture.store.setOperation(false);
+    assert.equal(job.kind, 'product');
+    fixture.platform.completeJob(job.id, {
+      observation: {
+        title: 'Cafeteira italiana',
+        productUrl: job.payload.productUrl,
+        priceCents: 10000,
+        stockStatus: 'unknown',
+        priceCondition: 'Pix',
+        observedAt: new Date().toISOString(),
+        affiliateUrl: 'https://meli.la/teste',
+        affiliateObserved: true,
+        evidence: { stockSignals: [], schemaInStock: false, buyButtonCount: 1, buyEnabled: true },
+      },
+    });
+    await page.locator('[data-section="audit"]').click();
+    await page
+      .locator('#auditRows')
+      .filter({ hasText: 'Estoque não confirmado na página' })
+      .waitFor();
+    await page.locator('#auditRows').filter({ hasText: 'sinais de estoque: nenhum' }).waitFor();
+    await page.screenshot({ path: path.join(evidence, 'audit-1440.png'), fullPage: true });
+    const csv = await (await page.request.get(fixture.base + '/api/audit.csv')).text();
+    assert.match(csv, /Estoque não confirmado na página/);
+  });
+
   await step('Responsividade sem rolagem horizontal nas três áreas', async () => {
     for (const width of [375, 768, 1440]) {
       await page.setViewportSize({ width, height: 900 });
-      for (const section of ['deliveries', 'settings', 'operation']) {
+      for (const section of ['deliveries', 'audit', 'settings', 'operation']) {
         await page.locator(`[data-section="${section}"]`).click();
         const overflow = await page.evaluate(
           () => document.documentElement.scrollWidth - document.documentElement.clientWidth,

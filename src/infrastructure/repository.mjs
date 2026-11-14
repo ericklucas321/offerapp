@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { captureStock } from '../shared/capture-contract.mjs';
 import { localClock } from '../domain/rules.mjs';
 import { migrate } from './migrations.mjs';
-import { migratePlatform, migrateOperation } from './platform-schema.mjs';
+import { migratePlatform, migrateOperation, migrateReads } from './platform-schema.mjs';
 import { couponPrice } from '../domain/pricing.mjs';
 import { normalizeOfferInput, formatOfferMessage } from '../domain/messages.mjs';
 
@@ -38,6 +38,7 @@ export class Store {
     migrate(this.db);
     migratePlatform(this.db);
     migrateOperation(this.db);
+    migrateReads(this.db);
   }
 
   prepare(sql) {
@@ -286,6 +287,35 @@ export class Store {
       id,
     );
     return this.getOffer(id);
+  }
+  readForJob(jobId) {
+    return this.prepare('SELECT * FROM product_reads WHERE job_id=? ORDER BY id DESC LIMIT 1').get(
+      jobId,
+    );
+  }
+  recordRead(r) {
+    this.prepare(
+      `INSERT INTO product_reads(recorded_at,job_id,kind,topic_id,marketplace,product_key,variant,product_url,title,price_cents,price_condition,stock_status,affiliate_url,offer_id,decision,reason,diagnostics)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ).run(
+      r.recordedAt,
+      r.jobId ?? null,
+      r.kind,
+      r.topicId ?? null,
+      r.marketplace,
+      r.productKey || '',
+      r.variant || '',
+      r.productUrl || '',
+      String(r.title || '').slice(0, 500),
+      r.priceCents ?? null,
+      r.priceCondition || '',
+      r.stockStatus || '',
+      r.affiliateUrl || '',
+      r.offerId ?? null,
+      r.decision,
+      String(r.reason || '').slice(0, 500),
+      JSON.stringify(r.diagnostics || {}).slice(0, 4000),
+    );
   }
   evidenceFor(offer) {
     if (offer?.source !== 'browser') return undefined;

@@ -194,7 +194,8 @@ test('link não contorna palavras-chave, faixa de preço, loja nem estoque do te
     ['blocked', 'blocked', 'blocked'],
   );
   assert.match(links[2].detail, /Fora do tema/);
-  assert.match(links[1].detail, /faixa de preço/);
+  assert.match(links[1].detail, /fora da faixa do tema/);
+  assert.equal(links[0].detail, 'Produto indisponível na página');
   assert.throws(
     () =>
       platform.addLink({

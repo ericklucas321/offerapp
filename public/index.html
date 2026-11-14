@@ -19,6 +19,7 @@
             <span aria-hidden="true">▶</span> Operação
           </button>
           <button data-section="deliveries"><span aria-hidden="true">↗</span> Envios</button>
+          <button data-section="audit"><span aria-hidden="true">≡</span> Auditoria</button>
           <button data-section="settings"><span aria-hidden="true">⚙</span> Configurações</button>
         </nav>
         <div class="sidebar-bottom">
@@ -119,6 +120,38 @@
               <div>
                 <button id="deliveryPrevious" class="secondary small">← Anterior</button
                 ><button id="deliveryNext" class="secondary small">Próxima →</button>
+              </div>
+            </div>
+          </section>
+          <section id="auditView" hidden aria-labelledby="auditTitle">
+            <div class="page-heading">
+              <div>
+                <p class="eyebrow">AUDITORIA</p>
+                <h1 id="auditTitle">Tudo o que o navegador leu.</h1>
+                <p>
+                  Cada leitura com preço, estoque, link afiliado, a decisão tomada e o motivo. A
+                  situação de envio é a atual.
+                </p>
+              </div>
+              <a href="/api/audit.csv" class="secondary button-link" download>Exportar CSV</a>
+            </div>
+            <div class="toolbar">
+              <div class="filter-tabs" aria-label="Filtrar leituras">
+                <button data-audit-filter="all" aria-pressed="true">Produtos</button
+                ><button data-audit-filter="sent" aria-pressed="false">Enviados</button
+                ><button data-audit-filter="offer" aria-pressed="false">Ofertas</button
+                ><button data-audit-filter="discarded" aria-pressed="false">Descartados</button
+                ><button data-audit-filter="failed" aria-pressed="false">Falhas</button
+                ><button data-audit-filter="search" aria-pressed="false">Buscas</button>
+              </div>
+              <span id="auditCounts" class="muted"></span>
+            </div>
+            <div id="auditRows" class="list-panel"></div>
+            <div class="pagination">
+              <span id="auditPageInfo" class="muted"></span>
+              <div>
+                <button id="auditPrevious" class="secondary small">← Anterior</button
+                ><button id="auditNext" class="secondary small">Próxima →</button>
               </div>
             </div>
           </section>

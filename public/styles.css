@@ -323,6 +323,7 @@ main {
 }
 .filter-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 3px;
   border: 1px solid var(--line);
   padding: 3px;
@@ -901,4 +902,13 @@ footer {
     min-width: 44px;
     min-height: 44px;
   }
+}
+
+.audit-row > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.audit-row small {
+  display: block;
+  overflow-wrap: anywhere;
 }
