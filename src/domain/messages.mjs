@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+const currency = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
 const MARKETPLACES = Object.freeze({
   mercadolivre: {
     label: 'Mercado Livre',
@@ -266,7 +267,7 @@ export function toCents(value) {
 }
 
 export function money(cents) {
-  return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(cents / 100);
+  return currency.format(cents / 100);
 }
 
 export function marketplaceLabel(key) {

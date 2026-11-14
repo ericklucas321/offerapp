@@ -62,12 +62,11 @@ export function cleanProductUrl(raw) {
   const u = marketUrl(raw);
   const id = listingId(raw);
   if (!id) throw new CaptureError('source_browser_identity_unknown');
+  const fragment = new URLSearchParams(u.hash.slice(1));
   const wid =
-    u.searchParams.get('wid') ||
-    new URLSearchParams(u.hash.slice(1)).get('wid') ||
-    (u.pathname.includes('/p/') ? id : null);
+    u.searchParams.get('wid') || fragment.get('wid') || (u.pathname.includes('/p/') ? id : null);
   const selectors = ['variation', 'variation_id', 'attributes']
-    .map((k) => [k, u.searchParams.get(k) || new URLSearchParams(u.hash.slice(1)).get(k)])
+    .map((k) => [k, u.searchParams.get(k) || fragment.get(k)])
     .filter(([, v]) => v);
   u.search = '';
   u.hash = '';

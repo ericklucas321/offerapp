@@ -12,8 +12,13 @@ import { normalizeOfferInput, formatOfferMessage } from '../domain/messages.mjs'
 function isoNow() {
   return new Date().toISOString();
 }
-function ensureDir(dir) {
-  fs.mkdirSync(dir, { recursive: true });
+function offerFingerprint(marketplace, productKey, variant, price, final, coupon, rules) {
+  return crypto
+    .createHash('sha256')
+    .update(
+      JSON.stringify([marketplace, productKey, variant, price, final, coupon.toUpperCase(), rules]),
+    )
+    .digest('hex');
 }
 
 export class Store {
@@ -21,7 +26,7 @@ export class Store {
     this.scoreWeights = scoreWeights;
     this.statements = new Map();
     this.dataDir = path.resolve(dataDir);
-    ensureDir(this.dataDir);
+    fs.mkdirSync(this.dataDir, { recursive: true });
     this.db = new DatabaseSync(path.join(this.dataDir, dbName), { timeout: 5000 });
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
     this.migrate();
@@ -72,12 +77,12 @@ export class Store {
     ).all(destination, destination);
   }
   dailyStats(now = Date.now()) {
+    const day = localClock(now).day;
     return {
-      day: localClock(now).day,
+      day,
       timezone: 'America/Sao_Paulo',
-      sent: this.sentDeliveries().filter(
-        (row) => localClock(Date.parse(row.sent_at)).day === localClock(now).day,
-      ).length,
+      sent: this.sentDeliveries().filter((row) => localClock(Date.parse(row.sent_at)).day === day)
+        .length,
       limit: null,
     };
   }
@@ -123,20 +128,15 @@ export class Store {
     )
       throw new Error('offer_identity_locked');
     const coupon = couponPrice(normalized.priceCents, normalized.coupon, normalized.couponRules);
-    const fingerprint = crypto
-      .createHash('sha256')
-      .update(
-        JSON.stringify([
-          normalized.marketplace,
-          normalized.productKey,
-          normalized.variant,
-          normalized.priceCents,
-          coupon.final,
-          normalized.coupon.toUpperCase(),
-          normalized.couponRules,
-        ]),
-      )
-      .digest('hex');
+    const fingerprint = offerFingerprint(
+      normalized.marketplace,
+      normalized.productKey,
+      normalized.variant,
+      normalized.priceCents,
+      coupon.final,
+      normalized.coupon,
+      normalized.couponRules,
+    );
     if (
       this.prepare('SELECT id FROM offers WHERE fingerprint=? AND id!=? AND created_at>=?').get(
         fingerprint,
@@ -244,20 +244,15 @@ export class Store {
     offer.finalPriceCents = coupon.final;
     const history = this.history(offer.marketplace, offer.productKey, offer.variant);
     const evaluation = scoreOffer(offer, history, this.scoreWeights);
-    const fingerprint = crypto
-      .createHash('sha256')
-      .update(
-        JSON.stringify([
-          offer.marketplace,
-          offer.productKey,
-          offer.variant,
-          offer.priceCents,
-          coupon.final,
-          offer.coupon.toUpperCase(),
-          offer.couponRules,
-        ]),
-      )
-      .digest('hex');
+    const fingerprint = offerFingerprint(
+      offer.marketplace,
+      offer.productKey,
+      offer.variant,
+      offer.priceCents,
+      coupon.final,
+      offer.coupon,
+      offer.couponRules,
+    );
     const now = isoNow();
     const ownTransaction = !this.db.isTransaction;
     if (ownTransaction) this.db.exec('BEGIN IMMEDIATE');
@@ -474,20 +469,15 @@ export class Store {
     const offer = this.getOffer(id);
     const rules = JSON.parse(offer.coupon_rules || 'null');
     const coupon = couponPrice(capture.price_cents, offer.coupon, rules);
-    const fingerprint = crypto
-      .createHash('sha256')
-      .update(
-        JSON.stringify([
-          offer.marketplace,
-          offer.product_key,
-          offer.variant,
-          capture.price_cents,
-          coupon.final,
-          offer.coupon.toUpperCase(),
-          rules,
-        ]),
-      )
-      .digest('hex');
+    const fingerprint = offerFingerprint(
+      offer.marketplace,
+      offer.product_key,
+      offer.variant,
+      capture.price_cents,
+      coupon.final,
+      offer.coupon,
+      rules,
+    );
     this.prepare(
       'UPDATE offers SET price_cents=?,final_price_cents=?,fingerprint=?,verified_at=?,stock_status=?,coupon_condition=? WHERE id=?',
     ).run(

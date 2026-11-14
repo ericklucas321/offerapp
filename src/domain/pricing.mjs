@@ -1,4 +1,4 @@
-import { toCents } from './messages.mjs';
+import { toCents, money } from './messages.mjs';
 export function couponPrice(priceCents, code, rules, now = Date.now()) {
   if (!code || !rules)
     return {
@@ -24,16 +24,14 @@ export function couponPrice(priceCents, code, rules, now = Date.now()) {
   if (priceCents < toCents(minimum))
     return {
       final: priceCents,
-      condition: `Cupom não aplicado: esta oferta está abaixo da compra mínima de ${new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(toCents(minimum) / 100)}.`,
+      condition: `Cupom não aplicado: esta oferta está abaixo da compra mínima de ${money(toCents(minimum))}.`,
     };
   let discount =
     type === 'percent' ? Math.round((priceCents * Number(value)) / 100) : toCents(value);
   if (maximum != null) discount = Math.min(discount, toCents(maximum));
-  const brl = (cents) =>
-    new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(cents / 100);
   const details = [];
-  if (toCents(minimum) > 0) details.push(`Compra mínima: ${brl(toCents(minimum))}.`);
-  if (maximum != null) details.push(`Desconto limitado a ${brl(toCents(maximum))}.`);
+  if (toCents(minimum) > 0) details.push(`Compra mínima: ${money(toCents(minimum))}.`);
+  if (maximum != null) details.push(`Desconto limitado a ${money(toCents(maximum))}.`);
   if (expiresAt)
     details.push(
       `Válido até ${new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' }).format(new Date(expiresAt))} (Brasília).`,

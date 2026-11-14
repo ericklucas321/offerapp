@@ -22,8 +22,8 @@ const safeUrl = (v) => {
     return '';
   }
 };
-const money = (v) =>
-  new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v / 100);
+const currency = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
+const money = (v) => currency.format(v / 100);
 const date = (v) =>
   v
     ? new Date(v).toLocaleString('pt-BR', {
@@ -164,8 +164,9 @@ function groupNames(ids) {
   return ids.map((id) => groups().find((g) => g.id === id)?.name || id).join(', ');
 }
 function image(url) {
-  return safeUrl(url)
-    ? `<img class="product-image" src="${safeUrl(url)}" alt="" loading="lazy">`
+  const src = safeUrl(url);
+  return src
+    ? `<img class="product-image" src="${src}" alt="" loading="lazy">`
     : '<span class="product-image image-placeholder" aria-hidden="true">▧</span>';
 }
 function empty(title, description, action = '') {
@@ -224,9 +225,10 @@ function selectionState() {
 function renderOffers() {
   const all = filtered();
   page = Math.min(page, Math.max(0, Math.ceil(all.length / pageSize) - 1));
-  const rows = visibleItems();
-  $('readyCount').textContent = items.filter((i) => i.ready).length;
-  $('pendingCount').textContent = items.filter((i) => !i.ready).length;
+  const rows = all.slice(page * pageSize, (page + 1) * pageSize);
+  const ready = items.filter((i) => i.ready).length;
+  $('readyCount').textContent = ready;
+  $('pendingCount').textContent = items.length - ready;
   $('reviewCount').textContent = items.length;
   document
     .querySelectorAll('[data-filter]')

@@ -168,7 +168,7 @@ export function createServer({
             name: store.setting('whatsapp_group_name'),
           },
           publicationPaused: store.setting('publication_paused', 'true') === 'true',
-          automatic: platform.status().automaticEnabled,
+          automatic: store.setting('automatic_enabled', 'false') === 'true',
           queue: store.queueStats(),
           daily: store.dailyStats(),
           rules: RULES,
