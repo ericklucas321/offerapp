@@ -312,3 +312,15 @@ test('leitura de atualização expirada é refeita sem exigir nova validação d
   assert.equal(retried.kind, 'refresh');
   assert.notEqual(retried.id, refresh.id);
 });
+
+test('teste de conexão expirado mostra o motivo em vez de ficar validando', (t) => {
+  const { platform, store, now, setNow } = fixture(t);
+  store.prepare("UPDATE store_connections SET state='unconfigured'").run();
+  platform.validateConnection('mercadolivre', url);
+  platform.claimJob();
+  setNow(now() + 181000);
+  platform.expireJobs();
+  const connection = platform.status().connections.find((c) => c.marketplace === 'mercadolivre');
+  assert.equal(connection.state, 'attention');
+  assert.match(connection.last_error, /3 minutos/);
+});

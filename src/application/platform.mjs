@@ -368,7 +368,9 @@ export class Platform {
   expireJobs() {
     const now = new Date(this.now()).toISOString();
     const expired = this.store
-      .prepare("SELECT id,marketplace FROM browser_jobs WHERE state='running' AND leased_until<?")
+      .prepare(
+        "SELECT id,marketplace,kind FROM browser_jobs WHERE state='running' AND leased_until<?",
+      )
       .all(now);
     if (!expired.length) return;
     this.store
@@ -378,7 +380,19 @@ export class Platform {
       .run(LEASE_EXPIRED, now);
     // One expired read is usually a closed tab or a sleeping computer, not a blocked account.
     // Suspend the store only after several consecutive expirations without any result.
-    for (const { marketplace } of expired) {
+    for (const { marketplace, kind } of expired) {
+      // A connection test the user is waiting on must end with a visible answer.
+      if (kind === 'validate') {
+        this.store
+          .prepare(
+            "UPDATE store_connections SET state='attention',last_error=? WHERE marketplace=? AND state='validating'",
+          )
+          .run(
+            'O navegador não concluiu o teste em 3 minutos. Deixe a aba da loja aberta e teste de novo.',
+            marketplace,
+          );
+        continue;
+      }
       const key = `lease_expiries_${marketplace}`;
       const count = Number(this.store.setting(key, '0')) + 1;
       if (count >= MAX_CONSECUTIVE_EXPIRIES) {
