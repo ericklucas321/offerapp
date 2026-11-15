@@ -221,3 +221,44 @@ test('banco sem configuração de pausa nunca envia', async (t) => {
   await w.tick();
   assert.equal(sent, 0);
 });
+
+test('falha depois de iniciar o transporte fica incerta e nunca é reenviada sozinha', async (t) => {
+  const s = db(t);
+  const a = s.createOffer(input);
+  const d = s.enqueue(a.id, 'mock');
+  let sends = 0;
+  const w = createQueueWorker({
+    preflight: () => ({ allowed: true }),
+    store: s,
+    logger: {},
+    publisher: {
+      async send() {
+        sends++;
+        throw new Error('socket closed after write');
+      },
+    },
+  });
+  await w.tick();
+  assert.equal(s.listDeliveries().find((x) => x.id === d.id).state, 'uncertain');
+  s.prepare("UPDATE deliveries SET next_attempt_at='2000-01-01'").run();
+  await w.tick();
+  await w.tick();
+  assert.equal(sends, 1, 'resultado incerto não pode gerar segundo envio');
+});
+
+test('fila pausada não consulta o preflight nem dispara leitura no navegador', async (t) => {
+  const s = db(t);
+  s.enqueue(s.createOffer(input).id, 'mock');
+  s.setOperation(false);
+  let preflights = 0;
+  const w = createQueueWorker({
+    preflight: () => {
+      preflights++;
+      return { allowed: true };
+    },
+    store: s,
+    publisher: { async send() {} },
+  });
+  await w.tick();
+  assert.equal(preflights, 0);
+});

@@ -336,3 +336,24 @@ test('conexão presa em validação sem teste ativo é liberada', (t) => {
   platform.claimJob();
   assert.equal(platform.status().connections[0].state, 'validating');
 });
+
+test('regra do tema alterada depois do agendamento bloqueia o envio no preflight', async (t) => {
+  const { platform, store } = scheduled(t);
+  // Price range narrowed directly in the database: no save hook runs, only the preflight.
+  store.prepare('UPDATE topics SET max_cents=5000 WHERE id=1').run();
+  const job = store.nextDelivery();
+  const check = await platform.preflight(job);
+  assert.equal(check.allowed, false);
+  assert.equal(store.queueStats().queued, 0);
+  assert.equal(store.listDeliveries()[0].last_error, check.reason);
+});
+
+test('envio espera a atualização de preço em andamento no navegador', async (t) => {
+  const { platform, store } = scheduled(t);
+  await platform.preflight(store.nextDelivery());
+  assert.equal(platform.claimJob().kind, 'refresh');
+  const check = await platform.preflight(store.nextDelivery());
+  assert.equal(check.allowed, false);
+  assert.equal(check.reason, 'Aguardando atualização pelo navegador');
+  assert.equal(store.queueStats().queued, 1);
+});

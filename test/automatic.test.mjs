@@ -370,3 +370,26 @@ test('produto de busca expirado não promete repetição que não acontece', (t)
   assert.doesNotMatch(job.error, /será repetida/);
   assert.match(job.error, /próxima busca/);
 });
+
+test('mesmo produto não volta ao grupo em 72 h, salvo queda de 10% no preço', (t) => {
+  const { store, platform, product, advance, now } = fixture(t);
+  const url = 'https://produto.mercadolivre.com.br/MLB-555555555-cafeteira';
+  product({}, { productUrl: url });
+  platform.automation.tick();
+  const [first] = store.listDeliveries();
+  store.markSent(first.id, first.offer_id);
+  // markSent stamps the wall clock; align it with the simulated clock of this test.
+  store
+    .prepare('UPDATE deliveries SET sent_at=? WHERE id=?')
+    .run(new Date(now()).toISOString(), first.id);
+  // Next day, 5% cheaper: still a repeat inside 72 h.
+  advance(24 * 3600000);
+  product({ priceCents: 9500 }, { productUrl: url });
+  platform.automation.tick();
+  assert.equal(store.listDeliveries().filter((d) => d.state !== 'sent').length, 0);
+  // 10% below the price that was sent: a new offer for the group.
+  advance(3600000);
+  product({ priceCents: 9000 }, { productUrl: url });
+  platform.automation.tick();
+  assert.equal(store.listDeliveries().filter((d) => d.state === 'queued').length, 1);
+});
