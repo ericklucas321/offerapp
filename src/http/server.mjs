@@ -5,7 +5,6 @@ import path from 'node:path';
 import { RULES } from '../domain/rules.mjs';
 import { CAPTURE_PROTOCOL } from '../shared/capture-contract.mjs';
 const messages = {
-  publication_paused: 'Operação pausada. Use Iniciar na barra superior.',
   link_topic_required: 'Escolha um tema ativo para o link.',
   link_store_not_in_topic: 'A loja deste link não está habilitada no tema escolhido.',
   link_store_not_ready: 'Valide a conexão desta loja em Configurações antes de adicionar o link.',
@@ -110,6 +109,7 @@ export function createServer({ store, publisher, root, platform }) {
         });
         return res.end(fs.readFileSync(path.join(root, 'public', name)));
       }
+      const before = url.searchParams.has('before') ? Number(url.searchParams.get('before')) : null;
       const view = async (section) => ({
         ok: true,
         version: VERSION,
@@ -125,9 +125,7 @@ export function createServer({ store, publisher, root, platform }) {
         ...(section === 'audit'
           ? platform.audit({
               filter: url.searchParams.get('filter') || 'all',
-              before: url.searchParams.has('before')
-                ? Number(url.searchParams.get('before'))
-                : null,
+              before,
             })
           : {}),
         ...(section === 'deliveries'
@@ -135,9 +133,7 @@ export function createServer({ store, publisher, root, platform }) {
               filter: url.searchParams.get('filter') || 'all',
               destination:
                 url.searchParams.get('group') === 'all' ? null : url.searchParams.get('group'),
-              before: url.searchParams.has('before')
-                ? Number(url.searchParams.get('before'))
-                : null,
+              before,
             })
           : {}),
       });
@@ -228,7 +224,6 @@ export function createServer({ store, publisher, root, platform }) {
         ok: false,
         error: known ? error.message : 'internal_error',
         message:
-          error.userMessage ||
           messages[error.message] ||
           (known
             ? 'Confira os dados e tente novamente.'

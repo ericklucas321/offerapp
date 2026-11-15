@@ -17,7 +17,7 @@ export function createQueueWorker({
     if (busy || stopped) return;
     busy = true;
     try {
-      if (store.publicationPaused()) return;
+      if (!store.operationActive()) return;
       if (publisher.isReady && !publisher.isReady()) return;
       const job = store.nextDelivery();
       if (!job) return;
@@ -28,7 +28,7 @@ export function createQueueWorker({
           return;
         }
       }
-      if (store.publicationPaused()) return;
+      if (!store.operationActive()) return;
       if (stopped) return;
       if (finalCheck) {
         const check = finalCheck(job);

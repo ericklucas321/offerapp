@@ -297,7 +297,6 @@ test('instalação nova começa pausada', () => {
   const store = new Store({ dataDir: dir });
   try {
     assert.equal(store.operationActive(), false);
-    assert.equal(store.publicationPaused(), true);
   } finally {
     store.close();
     fs.rmSync(dir, { recursive: true, force: true });

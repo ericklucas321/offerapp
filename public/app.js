@@ -201,7 +201,7 @@ function renderOperation() {
     ? links
         .map(
           (l) =>
-            `<article class="delivery-row"><div><strong>${esc(l.title || l.productUrl)}</strong><small>${esc(names[l.marketplace])} · ${esc(l.topic)}</small></div><div>${date(l.createdAt)}<small>Adicionado</small></div><div><span class="badge ${l.state === 'blocked' ? 'error' : l.state === 'sent' ? '' : 'neutral'}">${esc(linkLabels[l.state])}</span><small>${esc(l.detail)}</small></div><div class="actions">${safeUrl(l.productUrl) ? `<a href="${safeUrl(l.productUrl)}" target="_blank" rel="noopener">Abrir ↗</a>` : ''}</div></article>`,
+            `<article class="delivery-row"><div><strong>${esc(l.title || l.productUrl)}</strong><small>${esc(names[l.marketplace])} · ${esc(l.topic)}</small></div><div>${date(l.createdAt)}<small>Adicionado</small></div><div><span class="badge ${badge(l.state, ['blocked'], ['sent'])}">${esc(linkLabels[l.state])}</span><small>${esc(l.detail)}</small></div><div class="actions">${safeUrl(l.productUrl) ? `<a href="${safeUrl(l.productUrl)}" target="_blank" rel="noopener">Abrir ↗</a>` : ''}</div></article>`,
         )
         .join('')
     : empty(
@@ -303,7 +303,7 @@ function renderDeliveries() {
     ? rows
         .map(
           (d) =>
-            `<article class="delivery-row"><div><strong>${esc(d.title)}</strong><small>${esc((view.platform?.groups || []).find((g) => g.id === d.destination)?.name || d.destination)}</small></div><div>${date(d.sent_at || d.next_attempt_at)}<small>Horário de Brasília</small></div><div><span class="badge ${['failed', 'uncertain'].includes(d.state) ? 'error' : d.state === 'sent' ? '' : 'neutral'}">${esc(labels[d.state])}</span><small>${esc(d.last_error || '')}</small></div><div class="actions"><button class="secondary small" data-delivery-message="${d.id}">Mensagem</button>${['queued', 'failed'].includes(d.state) ? `<button class="text-button" data-cancel="${d.id}">Cancelar</button>` : ''}${d.state === 'uncertain' ? `<button class="secondary small" data-retry="${d.id}">Conferir resultado</button>` : ''}</div></article>`,
+            `<article class="delivery-row"><div><strong>${esc(d.title)}</strong><small>${esc((view.platform?.groups || []).find((g) => g.id === d.destination)?.name || d.destination)}</small></div><div>${date(d.sent_at || d.next_attempt_at)}<small>Horário de Brasília</small></div><div><span class="badge ${badge(d.state, ['failed', 'uncertain'], ['sent'])}">${esc(labels[d.state])}</span><small>${esc(d.last_error || '')}</small></div><div class="actions"><button class="secondary small" data-delivery-message="${d.id}">Mensagem</button>${['queued', 'failed'].includes(d.state) ? `<button class="text-button" data-cancel="${d.id}">Cancelar</button>` : ''}${d.state === 'uncertain' ? `<button class="secondary small" data-retry="${d.id}">Conferir resultado</button>` : ''}</div></article>`,
         )
         .join('')
     : empty(
@@ -364,7 +364,7 @@ function renderAudit() {
           const diag = diagnosticsText(r.diagnostics);
           const title =
             r.kind === 'search' ? `Busca: ${r.title}` : r.title || r.productKey || r.productUrl;
-          return `<article class="delivery-row audit-row"><div><strong>${safeUrl(r.productUrl) ? `<a href="${safeUrl(r.productUrl)}" target="_blank" rel="noopener">${esc(title)}</a>` : esc(title)}</strong><small>${esc(names[r.marketplace] || r.marketplace)}${r.topic ? ' · ' + esc(r.topic) : ''}${r.productKey ? ' · ' + esc(r.productKey) : ''}</small>${r.affiliateUrl ? `<small>Link afiliado: ${esc(r.affiliateUrl)}</small>` : ''}</div><div>${r.priceCents == null ? '—' : money(r.priceCents)}<small>${esc(r.priceCondition || '')}${r.stockStatus ? ' · ' + esc(stockLabels[r.stockStatus] || r.stockStatus) : ''}</small><small>${date(r.recordedAt)}</small></div><div><span class="badge ${r.decision === 'failed' || r.decision === 'discarded' ? 'error' : r.decision === 'offer' ? '' : 'neutral'}">${esc(decisionLabels[r.decision] || r.decision)}</span><small>${esc(r.reason)}</small>${diag ? `<small class="muted">${esc(diag)}</small>` : ''}</div><div>${outcome ? `<span class="badge ${outcome.state === 'sent' ? '' : outcome.state === 'blocked' ? 'error' : 'neutral'}">${esc(outcomeLabels[outcome.state])}</span><small>${esc(outcome.detail)}${outcome.sentAt ? ' · ' + date(outcome.sentAt) : ''}</small>` : ''}</div></article>`;
+          return `<article class="delivery-row audit-row"><div><strong>${safeUrl(r.productUrl) ? `<a href="${safeUrl(r.productUrl)}" target="_blank" rel="noopener">${esc(title)}</a>` : esc(title)}</strong><small>${esc(names[r.marketplace] || r.marketplace)}${r.topic ? ' · ' + esc(r.topic) : ''}${r.productKey ? ' · ' + esc(r.productKey) : ''}</small>${r.affiliateUrl ? `<small>Link afiliado: ${esc(r.affiliateUrl)}</small>` : ''}</div><div>${r.priceCents == null ? '—' : money(r.priceCents)}<small>${esc(r.priceCondition || '')}${r.stockStatus ? ' · ' + esc(stockLabels[r.stockStatus] || r.stockStatus) : ''}</small><small>${date(r.recordedAt)}</small></div><div><span class="badge ${badge(r.decision, ['failed', 'discarded'], ['offer'])}">${esc(decisionLabels[r.decision] || r.decision)}</span><small>${esc(r.reason)}</small>${diag ? `<small class="muted">${esc(diag)}</small>` : ''}</div><div>${outcome ? `<span class="badge ${badge(outcome.state, ['blocked'], ['sent'])}">${esc(outcomeLabels[outcome.state])}</span><small>${esc(outcome.detail)}${outcome.sentAt ? ' · ' + date(outcome.sentAt) : ''}</small>` : ''}</div></article>`;
         })
         .join('')
     : empty(
@@ -375,12 +375,15 @@ function renderAudit() {
   $('auditPrevious').disabled = auditCursors.length === 0;
   $('auditNext').disabled = !view.pagination?.nextCursor;
 }
-function groupChecks(ids, name = 'destinations', eligible = null) {
+function badge(state, errors, ok) {
+  return errors.includes(state) ? 'error' : ok.includes(state) ? '' : 'neutral';
+}
+function groupChecks(name) {
   return (
     groups()
       .map(
         (g) =>
-          `<label class="check"><input type="checkbox" name="${name}" value="${esc(g.id)}" ${ids.includes(g.id) ? 'checked' : ''} ${eligible && !eligible.includes(g.id) ? 'disabled' : ''}>${esc(g.name)}${eligible && !eligible.includes(g.id) ? ' · já programado, enviado ou indisponível' : ''}</label>`,
+          `<label class="check"><input type="checkbox" name="${name}" value="${esc(g.id)}">${esc(g.name)}</label>`,
       )
       .join('') || '<p>Configure um grupo para escolher os destinos.</p>'
   );
@@ -605,7 +608,7 @@ function renderSettings() {
       )
       .join(
         '',
-      )}</div><span class="field-label">Grupos de destino</span><div class="check-list">${groupChecks([], 'groupIds')}</div><label class="check"><input name="enabled" type="checkbox" checked> Tema ativo</label><div class="form-actions"><button type="submit">Salvar tema</button><button type="button" id="resetTopic" class="text-button">Limpar</button></div></form></article><div>${topics.length ? topics.map((t) => `<article class="settings-card"><div class="card-heading"><h3>${esc(t.name)}</h3><span class="badge ${t.enabled ? '' : 'neutral'}">${t.enabled ? 'Ativo' : 'Pausado'}</span></div><p>${esc(t.keywords.join(', '))}</p><small>${money(t.min_cents)}${t.max_cents !== null ? ' a ' + money(t.max_cents) : ' em diante'}<br>${esc(t.stores.map((s) => names[s]).join(' · '))}<br>${esc(groupNames(t.groupIds))}</small><div class="form-actions"><button class="secondary small" data-edit-topic="${t.id}">Editar tema</button></div></article>`).join('') : empty('Quais ofertas combinam com seu público?', 'Crie seu primeiro tema e escolha os grupos de destino.')}</div></div>`;
+      )}</div><span class="field-label">Grupos de destino</span><div class="check-list">${groupChecks('groupIds')}</div><label class="check"><input name="enabled" type="checkbox" checked> Tema ativo</label><div class="form-actions"><button type="submit">Salvar tema</button><button type="button" id="resetTopic" class="text-button">Limpar</button></div></form></article><div>${topics.length ? topics.map((t) => `<article class="settings-card"><div class="card-heading"><h3>${esc(t.name)}</h3><span class="badge ${t.enabled ? '' : 'neutral'}">${t.enabled ? 'Ativo' : 'Pausado'}</span></div><p>${esc(t.keywords.join(', '))}</p><small>${money(t.min_cents)}${t.max_cents !== null ? ' a ' + money(t.max_cents) : ' em diante'}<br>${esc(t.stores.map((s) => names[s]).join(' · '))}<br>${esc(groupNames(t.groupIds))}</small><div class="form-actions"><button class="secondary small" data-edit-topic="${t.id}">Editar tema</button></div></article>`).join('') : empty('Quais ofertas combinam com seu público?', 'Crie seu primeiro tema e escolha os grupos de destino.')}</div></div>`;
     const form = $('topicForm');
     bindSaveFeedback(form, 'Salvar tema');
     form.onsubmit = (e) => {

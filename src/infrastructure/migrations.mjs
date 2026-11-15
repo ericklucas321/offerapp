@@ -1,3 +1,16 @@
+// BEGIN IMMEDIATE / COMMIT, rolling back on any error. Shared by the store and migrations.
+export function inTransaction(db, work) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = work();
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
 export function migrate(db) {
   db.exec(`
       CREATE TABLE IF NOT EXISTS settings (

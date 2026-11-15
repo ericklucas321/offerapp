@@ -4,6 +4,7 @@ import {
   extractProductKey,
   detectMarketplace,
   money,
+  marketplaceLabel,
 } from '../domain/messages.mjs';
 import { repeatAllowed } from '../domain/rules.mjs';
 import { AutomaticPublication } from './automatic-publication.mjs';
@@ -221,7 +222,7 @@ export class Platform {
       productUrl = JSON.parse(job.payload).productUrl || '';
       productKey = productUrl ? extractProductKey(job.marketplace, productUrl) || '' : '';
     } catch {
-      productKey = '';
+      // Unreadable payload: the read is recorded without product key.
     }
     this.store.recordRead({
       recordedAt: new Date(this.now()).toISOString(),
@@ -234,6 +235,12 @@ export class Platform {
       ...fields,
     });
   }
+  connectionReady(marketplace) {
+    return (
+      this.store.prepare('SELECT state FROM store_connections WHERE marketplace=?').get(marketplace)
+        ?.state === 'ready'
+    );
+  }
   // A pasted link becomes the same product read a topic search would create; the topic's
   // keywords, stores, price range and groups decide whether it is sent.
   addLink({ productUrl, topicId }) {
@@ -245,11 +252,7 @@ export class Platform {
     requireValue(topic.stores.includes(marketplace), 'link_store_not_in_topic');
     // claimJob only hands out reads of a validated store; a link for any other store would
     // wait forever.
-    requireValue(
-      this.store.prepare('SELECT state FROM store_connections WHERE marketplace=?').get(marketplace)
-        ?.state === 'ready',
-      'link_store_not_ready',
-    );
+    requireValue(this.connectionReady(marketplace), 'link_store_not_ready');
     const id = this.addJob(marketplace, 'product', { productUrl, link: true }, { topicId });
     this.store.event('link_added', null, { jobId: id, topicId, marketplace });
     return id;
@@ -257,13 +260,15 @@ export class Platform {
   links(limit = 20) {
     const context = this.statusContext();
     const topics = context.topics;
+    const operationActive = this.store.operationActive();
     return this.store
       .prepare(
         "SELECT * FROM browser_jobs WHERE kind='product' AND json_extract(payload,'$.link')=1 ORDER BY id DESC LIMIT ?",
       )
       .all(limit)
       .map((job) => {
-        const { productUrl } = JSON.parse(job.payload);
+        const payload = JSON.parse(job.payload);
+        const { productUrl } = payload;
         const topic = topics.find((t) => t.id === job.topic_id);
         return {
           id: job.id,
@@ -271,15 +276,15 @@ export class Platform {
           marketplace: job.marketplace,
           topic: topic?.name || '',
           createdAt: job.created_at,
-          ...this.linkStatus(job, topic, context),
+          ...this.linkStatus({ ...job, payload }, topic, context, operationActive),
         };
       });
   }
-  linkStatus(job, topic, context = this.statusContext()) {
+  linkStatus(job, topic, context, operationActive) {
     if (job.state === 'pending')
       return {
         state: 'waiting',
-        detail: this.store.operationActive()
+        detail: operationActive
           ? 'Aguardando leitura no navegador'
           : 'Operação pausada; a leitura começa ao iniciar',
       };
@@ -287,7 +292,7 @@ export class Platform {
       return { state: 'waiting', detail: 'Lendo o produto no navegador' };
     if (job.state !== 'done')
       return { state: 'blocked', detail: job.error || 'Leitura não concluída' };
-    const productKey = extractProductKey(job.marketplace, JSON.parse(job.payload).productUrl);
+    const productKey = extractProductKey(job.marketplace, job.payload.productUrl);
     const offer = this.store
       .prepare(
         "SELECT * FROM offers WHERE marketplace=? AND product_key=? AND source='browser' AND discarded_at IS NULL ORDER BY id DESC LIMIT 1",
@@ -305,7 +310,7 @@ export class Platform {
   statusContext() {
     return { groups: this.groups(), topics: this.topics() };
   }
-  offerStatus(offer, topic, { groups: allGroups, topics: allTopics } = this.statusContext()) {
+  offerStatus(offer, topic, { groups: allGroups, topics: allTopics }) {
     const groupName = (id) => allGroups.find((g) => g.id === id)?.name || id;
     const deliveries = this.store
       .prepare('SELECT * FROM deliveries WHERE offer_id=? ORDER BY id DESC')
@@ -327,11 +332,15 @@ export class Platform {
       return { state: 'blocked', detail: 'Resultado incerto; confira em Envios' };
     const topics = topic
       ? [topic]
-      : allTopics.filter((t) =>
-          this.store
-            .prepare('SELECT 1 FROM offer_topics WHERE offer_id=? AND topic_id=?')
-            .get(offer.id, t.id),
-        );
+      : (() => {
+          const ids = new Set(
+            this.store
+              .prepare('SELECT topic_id FROM offer_topics WHERE offer_id=?')
+              .all(offer.id)
+              .map((r) => r.topic_id),
+          );
+          return allTopics.filter((t) => ids.has(t.id));
+        })();
     const groups = [...new Set(topics.flatMap((t) => t.groupIds))].filter((id) =>
       allGroups.some((g) => g.id === id && g.enabled),
     );
@@ -451,7 +460,7 @@ export class Platform {
       [
         r.recordedAt,
         r.kind,
-        STORES[r.marketplace] || r.marketplace,
+        marketplaceLabel(r.marketplace),
         r.topic,
         r.title,
         r.productKey,
@@ -478,9 +487,6 @@ export class Platform {
       if (page.reads.length) yield page.reads.map(line).join('\r\n') + '\r\n';
       before = page.pagination.nextCursor;
     } while (before !== null);
-  }
-  auditCsv() {
-    return [...this.auditCsvChunks()].join('');
   }
   addJob(marketplace, kind, payload, { topicId = null, deliveryId = null } = {}) {
     requireValue(Object.hasOwn(STORES, marketplace));
@@ -567,12 +573,9 @@ export class Platform {
     for (const job of expired) {
       const payload = JSON.parse(job.payload);
       const link = job.kind === 'product' && payload.link === true;
-      const reason = link
-        ? payload.retried
-          ? EXPIRED.linkFinal
-          : EXPIRED.link
-        : EXPIRED[job.kind] || LEASE_EXPIRED;
-      if (link && !payload.retried)
+      const requeue = link && !payload.retried;
+      const reason = requeue ? EXPIRED.link : link ? EXPIRED.linkFinal : EXPIRED[job.kind];
+      if (requeue)
         this.store
           .prepare(
             "UPDATE browser_jobs SET state='pending',leased_until=NULL,payload=? WHERE id=? AND state='running'",
@@ -908,37 +911,39 @@ export class Platform {
     }
     if (job.kind === 'validate')
       requireValue(o.stockStatus === 'available', 'stock_confirmation_required');
-    const stockReason =
-      o.stockStatus === 'unavailable'
-        ? 'Produto indisponível na página'
-        : 'Estoque não confirmado na página';
-    const decision =
-      job.kind === 'refresh'
-        ? {
+    const decision = (() => {
+      const inStock = o.stockStatus === 'available';
+      const stockReason =
+        o.stockStatus === 'unavailable'
+          ? 'Produto indisponível na página'
+          : 'Estoque não confirmado na página';
+      if (job.kind === 'refresh') {
+        if (revised)
+          return {
             decision: 'refresh',
-            reason: revised
-              ? 'Preço ou condição mudou; envio cancelado e oferta reavaliada'
-              : o.stockStatus !== 'available'
-                ? `${stockReason} antes do envio`
-                : 'Preço e estoque confirmados antes do envio',
-          }
-        : job.kind === 'validate'
-          ? { decision: 'validate', reason: 'Teste de conexão concluído' }
-          : o.stockStatus !== 'available'
-            ? { decision: 'discarded', reason: stockReason }
-            : !eligible
-              ? {
-                  decision: 'discarded',
-                  reason: `Preço ${money(o.priceCents)} fora da faixa do tema (${money(topic.min_cents)} a ${topic.max_cents === null ? 'sem limite' : money(topic.max_cents)})`,
-                }
-              : created
-                ? { decision: 'offer', reason: 'Nova oferta registrada' }
-                : offer?.published_at
-                  ? {
-                      decision: 'offer',
-                      reason: 'Já enviado; repetir só após 72 horas ou queda adicional de 10%',
-                    }
-                  : { decision: 'offer', reason: 'Oferta existente atualizada' };
+            reason: 'Preço ou condição mudou; envio cancelado e oferta reavaliada',
+          };
+        if (!inStock) return { decision: 'refresh', reason: `${stockReason} antes do envio` };
+        return { decision: 'refresh', reason: 'Preço e estoque confirmados antes do envio' };
+      }
+      if (job.kind === 'validate')
+        return { decision: 'validate', reason: 'Teste de conexão concluído' };
+      if (!inStock) return { decision: 'discarded', reason: stockReason };
+      if (!eligible) {
+        const max = topic.max_cents === null ? 'sem limite' : money(topic.max_cents);
+        return {
+          decision: 'discarded',
+          reason: `Preço ${money(o.priceCents)} fora da faixa do tema (${money(topic.min_cents)} a ${max})`,
+        };
+      }
+      if (created) return { decision: 'offer', reason: 'Nova oferta registrada' };
+      if (offer?.published_at)
+        return {
+          decision: 'offer',
+          reason: 'Já enviado; repetir só após 72 horas ou queda adicional de 10%',
+        };
+      return { decision: 'offer', reason: 'Oferta existente atualizada' };
+    })();
     this.recordRead(job, {
       ...decision,
       productKey: normalized.productKey,
@@ -990,7 +995,6 @@ export class Platform {
         };
       const recovered =
         refresh?.state === 'failed' &&
-        connection?.state === 'ready' &&
         (refresh.error === LEASE_EXPIRED ||
           Date.parse(connection.validated_at) > Date.parse(refresh.created_at));
       if (
@@ -1042,12 +1046,7 @@ export class Platform {
     let created = 0;
     for (const topic of this.topics().filter((t) => t.enabled))
       for (const marketplace of topic.stores) {
-        if (
-          this.store
-            .prepare('SELECT state FROM store_connections WHERE marketplace=?')
-            .get(marketplace)?.state !== 'ready'
-        )
-          continue;
+        if (!this.connectionReady(marketplace)) continue;
         for (const keyword of topic.keywords) {
           this.addJob(
             marketplace,

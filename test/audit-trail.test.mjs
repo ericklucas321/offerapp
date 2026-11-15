@@ -71,7 +71,7 @@ test('auditoria pagina por cursor e rejeita filtro inválido', (t) => {
 test('CSV exporta todas as leituras com acentos e campos protegidos', (t) => {
   const { platform, product } = fixture(t);
   product({ title: 'Cafeteira "italiana"; café' });
-  const csv = platform.auditCsv();
+  const csv = [...platform.auditCsvChunks()].join('');
   assert.equal(csv.charCodeAt(0), 0xfeff);
   const [head, row] = csv.slice(1).trim().split('\r\n');
   assert.match(head, /^lido_em;tipo;loja;tema;produto/);
@@ -148,7 +148,7 @@ test('CSV neutraliza fórmulas vindas das lojas', (t) => {
   const { platform, product } = fixture(t);
   product({ title: '=HYPERLINK("http://x","Clique") cafeteira' });
   product({ title: '@SUM(1) cafeteira' });
-  const csv = platform.auditCsv();
+  const csv = [...platform.auditCsvChunks()].join('');
   assert.doesNotMatch(csv, /;"?=HYPERLINK/);
   assert.match(csv, /;"'=HYPERLINK\(""http:\/\/x"",""Clique""\) cafeteira";/);
   assert.match(csv, /;'@SUM\(1\) cafeteira;/);
@@ -161,7 +161,6 @@ test('CSV traz todas as leituras, em várias páginas, sem corte', (t) => {
   assert.equal(chunks.length, 1 + 3, 'cabeçalho + 3 páginas (3, 3, 1)');
   const rows = chunks.join('').slice(1).trim().split('\r\n');
   assert.equal(rows.length, 1 + platform.audit({ limit: 1000 }).reads.length);
-  assert.equal(platform.auditCsv(), chunks.join(''));
 });
 
 test('motivo de preço fora da faixa usa o mesmo formato de moeda das mensagens', (t) => {

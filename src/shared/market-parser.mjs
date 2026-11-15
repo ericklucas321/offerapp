@@ -264,7 +264,7 @@ export function extractMarketDocument() {
   let ownText = purchaseText;
   if (!selectedOffer)
     for (const other of purchase.querySelectorAll(otherOffers))
-      ownText = ownText.replace(other.innerText || '', ' ');
+      if (other.innerText) ownText = ownText.split(other.innerText).join(' ');
   const stockSignals = [
     /estoque dispon[ií]vel/i.test(ownText) && 'Estoque disponível',
     /[uú]ltim[ao]s? dispon[ií]ve(?:l|is)/i.test(ownText) && 'Último disponível',

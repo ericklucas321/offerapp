@@ -4,18 +4,11 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { captureStock } from '../shared/capture-contract.mjs';
 import { localClock } from '../domain/rules.mjs';
-import { migrate } from './migrations.mjs';
-import {
-  migratePlatform,
-  migrateOperation,
-  migrateReads,
-  migrateRebuiltReads,
-  SCHEMA_VERSION,
-} from './platform-schema.mjs';
+import { migrate, inTransaction } from './migrations.mjs';
+import { runMigrations, SCHEMA_VERSION } from './platform-schema.mjs';
 import { couponPrice } from '../domain/pricing.mjs';
 import { normalizeOfferInput, formatOfferMessage } from '../domain/messages.mjs';
 
-const BRASILIA_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' });
 function isoNow() {
   return new Date().toISOString();
 }
@@ -44,10 +37,7 @@ export class Store {
 
   migrate() {
     migrate(this.db);
-    migratePlatform(this.db);
-    migrateOperation(this.db);
-    migrateReads(this.db);
-    migrateRebuiltReads(this.db);
+    runMigrations(this.db);
   }
 
   // Migrations change data (cancel deliveries, disable groups). An existing database older
@@ -61,10 +51,9 @@ export class Store {
       return null;
     const version = this.db.prepare('SELECT max(version) AS v FROM schema_migrations').get().v ?? 0;
     if (version >= SCHEMA_VERSION) return null;
-    fs.mkdirSync(dir, { recursive: true });
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const target = path.join(dir, `offers-antes-da-v${SCHEMA_VERSION}-${stamp}.sqlite`);
-    this.db.exec(`VACUUM INTO '${target.replaceAll("'", "''")}'`);
+    this.vacuumInto(target);
     return target;
   }
 
@@ -82,10 +71,6 @@ export class Store {
     return this.setting('operation_active', 'false') === 'true';
   }
 
-  publicationPaused() {
-    return !this.operationActive();
-  }
-
   setOperation(active) {
     if (typeof active !== 'boolean') throw new Error('invalid_request');
     this.setSetting('operation_active', String(active));
@@ -101,13 +86,13 @@ export class Store {
   backupIfDue({ dir = path.join(this.dataDir, 'backup'), keep = 7, now = Date.now() } = {}) {
     fs.mkdirSync(dir, { recursive: true });
     // Day in Brasília, like the rest of the app (a UTC day would turn at 21:00).
-    const day = BRASILIA_DAY.format(now);
+    const day = localClock(now).day;
     const target = path.join(dir, `offers-${day}.sqlite`);
     let created = null;
     if (!fs.existsSync(target)) {
       const partial = `${target}.partial`;
       fs.rmSync(partial, { force: true });
-      this.db.exec(`VACUUM INTO '${partial.replaceAll("'", "''")}'`);
+      this.vacuumInto(partial);
       fs.renameSync(partial, target);
       created = target;
     }
@@ -122,15 +107,13 @@ export class Store {
   }
 
   transaction(work) {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      const result = work();
-      this.db.exec('COMMIT');
-      return result;
-    } catch (error) {
-      if (this.db.isTransaction) this.db.exec('ROLLBACK');
-      throw error;
-    }
+    return inTransaction(this.db, work);
+  }
+
+  // Consistent copy of the open database into `target`.
+  vacuumInto(target) {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    this.db.exec(`VACUUM INTO '${target.replaceAll("'", "''")}'`);
   }
 
   lastPublication(key, variant = '', destination = null, marketplace = null) {

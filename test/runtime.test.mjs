@@ -180,7 +180,7 @@ test('banco de versão anterior é copiado antes da migração; banco atual e no
     'SCHEMA_VERSION acompanha a última migração',
   );
   // Simulate a database from version 5 with a connection test rebuilt as a discard.
-  store.prepare('DELETE FROM schema_migrations WHERE version=6').run();
+  store.prepare('DELETE FROM schema_migrations WHERE version>=6').run();
   store
     .prepare(
       `INSERT INTO product_reads(recorded_at,kind,marketplace,decision,reason,diagnostics)
@@ -191,7 +191,10 @@ test('banco de versão anterior é copiado antes da migração; banco atual e no
   store = new Store({ dataDir: dir });
   try {
     const copy = store.preMigrationBackup;
-    assert.match(path.basename(copy), /^offers-antes-da-v6-.*\.sqlite$/);
+    assert.match(
+      path.basename(copy),
+      new RegExp(`^offers-antes-da-v${SCHEMA_VERSION}-.*\\.sqlite$`),
+    );
     const old = new DatabaseSync(copy, { readOnly: true });
     assert.equal(old.prepare('SELECT max(version) AS v FROM schema_migrations').get().v, 5);
     old.close();

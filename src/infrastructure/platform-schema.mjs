@@ -1,9 +1,8 @@
 import { extractProductKey } from '../domain/messages.mjs';
-export function migratePlatform(db) {
-  if (db.prepare('SELECT 1 FROM schema_migrations WHERE version=3').get()) return;
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    db.exec(`
+import { priceInTopic } from '../domain/automatic.mjs';
+import { inTransaction } from './migrations.mjs';
+function migratePlatform(db) {
+  db.exec(`
       CREATE TABLE destination_groups (
         id TEXT PRIMARY KEY, name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
         start_minute INTEGER NOT NULL DEFAULT 480, end_minute INTEGER NOT NULL DEFAULT 1320,
@@ -46,63 +45,45 @@ export function migratePlatform(db) {
       ALTER TABLE deliveries ADD COLUMN sent_price_cents INTEGER;
       CREATE INDEX idx_delivery_destination ON deliveries(destination,state,next_attempt_at);
     `);
-    const id = db.prepare("SELECT value FROM settings WHERE key='whatsapp_group_id'").get()?.value;
-    const name = db
-      .prepare("SELECT value FROM settings WHERE key='whatsapp_group_name'")
-      .get()?.value;
-    if (id) db.prepare('INSERT INTO destination_groups(id,name) VALUES(?,?)').run(id, name || id);
-    db.prepare('INSERT INTO schema_migrations VALUES(3,?)').run(new Date().toISOString());
-    db.exec('COMMIT');
-  } catch (error) {
-    if (db.isTransaction) db.exec('ROLLBACK');
-    throw error;
-  }
+  const id = db.prepare("SELECT value FROM settings WHERE key='whatsapp_group_id'").get()?.value;
+  const name = db
+    .prepare("SELECT value FROM settings WHERE key='whatsapp_group_name'")
+    .get()?.value;
+  if (id) db.prepare('INSERT INTO destination_groups(id,name) VALUES(?,?)').run(id, name || id);
 }
 
 // Version 4: one operation control and one group authorization.
 // Keeps the most restrictive state of the former controls and never widens destinations.
-export function migrateOperation(db) {
-  if (db.prepare('SELECT 1 FROM schema_migrations WHERE version=4').get()) return;
+function migrateOperation(db) {
   const setting = (key) => db.prepare('SELECT value FROM settings WHERE key=?').get(key)?.value;
-  db.exec('BEGIN IMMEDIATE');
+  const active =
+    setting('automatic_enabled') === 'true' &&
+    setting('search_enabled') === 'true' &&
+    setting('publication_paused') === 'false';
+  let authorized = [];
   try {
-    const active =
-      setting('automatic_enabled') === 'true' &&
-      setting('search_enabled') === 'true' &&
-      setting('publication_paused') === 'false';
-    let authorized = [];
-    try {
-      authorized = JSON.parse(setting('automatic_groups') || '[]');
-    } catch {
-      authorized = [];
-    }
-    if (!Array.isArray(authorized)) authorized = [];
-    for (const group of db.prepare('SELECT id,enabled FROM destination_groups').all())
-      if (group.enabled && !authorized.includes(group.id))
-        db.prepare('UPDATE destination_groups SET enabled=0,revision=revision+1 WHERE id=?').run(
-          group.id,
-        );
-    db.prepare(
-      "UPDATE deliveries SET state='cancelled',last_error=? WHERE state='queued' AND mode!='automatic'",
-    ).run('Aprovação manual removida nesta versão; este envio não foi realizado.');
-    db.prepare(
-      "INSERT INTO settings(key,value) VALUES('operation_active',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-    ).run(String(active));
-    db.prepare('INSERT INTO schema_migrations VALUES(4,?)').run(new Date().toISOString());
-    db.exec('COMMIT');
-  } catch (error) {
-    if (db.isTransaction) db.exec('ROLLBACK');
-    throw error;
+    authorized = JSON.parse(setting('automatic_groups') || '[]');
+  } catch {
+    authorized = [];
   }
+  if (!Array.isArray(authorized)) authorized = [];
+  for (const group of db.prepare('SELECT id,enabled FROM destination_groups').all())
+    if (group.enabled && !authorized.includes(group.id))
+      db.prepare('UPDATE destination_groups SET enabled=0,revision=revision+1 WHERE id=?').run(
+        group.id,
+      );
+  db.prepare(
+    "UPDATE deliveries SET state='cancelled',last_error=? WHERE state='queued' AND mode!='automatic'",
+  ).run('Aprovação manual removida nesta versão; este envio não foi realizado.');
+  db.prepare(
+    "INSERT INTO settings(key,value) VALUES('operation_active',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+  ).run(String(active));
 }
 
 // Version 5: one row per browser read with the decision taken and why, for auditing.
 // Reads done before this version are rebuilt from the jobs and observations still stored.
-export function migrateReads(db) {
-  if (db.prepare('SELECT 1 FROM schema_migrations WHERE version=5').get()) return;
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    db.exec(`
+function migrateReads(db) {
+  db.exec(`
       CREATE TABLE product_reads (
         id INTEGER PRIMARY KEY, recorded_at TEXT NOT NULL, job_id INTEGER, kind TEXT NOT NULL,
         topic_id INTEGER, marketplace TEXT NOT NULL, product_key TEXT NOT NULL DEFAULT '',
@@ -114,72 +95,25 @@ export function migrateReads(db) {
       ) STRICT;
       CREATE INDEX idx_product_reads_decision ON product_reads(decision,id);
     `);
-    const jobs = db
-      .prepare(
-        "SELECT * FROM browser_jobs WHERE state IN ('done','failed') AND kind IN ('product','validate','refresh') ORDER BY id",
-      )
-      .all();
-    const insert = db.prepare(
-      `INSERT INTO product_reads(recorded_at,job_id,kind,topic_id,marketplace,product_key,variant,product_url,title,price_cents,price_condition,stock_status,affiliate_url,offer_id,decision,reason,diagnostics)
+  const jobs = db
+    .prepare(
+      "SELECT * FROM browser_jobs WHERE state IN ('done','failed') AND kind IN ('product','validate','refresh') ORDER BY id",
+    )
+    .all();
+  const insert = db.prepare(
+    `INSERT INTO product_reads(recorded_at,job_id,kind,topic_id,marketplace,product_key,variant,product_url,title,price_cents,price_condition,stock_status,affiliate_url,offer_id,decision,reason,diagnostics)
        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'{"rebuilt":true}')`,
-    );
-    for (const job of jobs) {
-      const url = JSON.parse(job.payload).productUrl || '';
-      const at = JSON.parse(job.result || '{}').completedAt || job.created_at;
-      let key = '';
-      try {
-        key = extractProductKey(job.marketplace, url) || '';
-      } catch {
-        key = '';
-      }
-      if (job.state === 'failed') {
-        insert.run(
-          at,
-          job.id,
-          job.kind,
-          job.topic_id,
-          job.marketplace,
-          key,
-          '',
-          url,
-          '',
-          null,
-          '',
-          '',
-          '',
-          null,
-          'failed',
-          job.error || 'Leitura não concluída',
-        );
-        continue;
-      }
-      const observation = db
-        .prepare(
-          'SELECT * FROM platform_observations WHERE marketplace=? AND product_key=? ORDER BY observed_at DESC LIMIT 1',
-        )
-        .get(job.marketplace, key);
-      const offer = db
-        .prepare(
-          "SELECT * FROM offers WHERE marketplace=? AND product_key=? AND source='browser' ORDER BY id LIMIT 1",
-        )
-        .get(job.marketplace, key);
-      const topic = job.topic_id && db.prepare('SELECT * FROM topics WHERE id=?').get(job.topic_id);
-      const price = observation?.price_cents ?? offer?.price_cents ?? null;
-      const outOfRange =
-        topic &&
-        price != null &&
-        (price < topic.min_cents || (topic.max_cents !== null && price > topic.max_cents));
-      const reason = offer
-        ? 'Oferta registrada'
-        : !observation
-          ? 'Sem dados da leitura'
-          : observation.stock_status !== 'available'
-            ? observation.stock_status === 'unavailable'
-              ? 'Produto indisponível'
-              : 'Estoque não confirmado na página'
-            : outOfRange
-              ? 'Preço fora da faixa do tema'
-              : 'Sem oferta';
+  );
+  for (const job of jobs) {
+    const url = JSON.parse(job.payload).productUrl || '';
+    const at = JSON.parse(job.result || '{}').completedAt || job.created_at;
+    let key = '';
+    try {
+      key = extractProductKey(job.marketplace, url) || '';
+    } catch {
+      key = '';
+    }
+    if (job.state === 'failed') {
       insert.run(
         at,
         job.id,
@@ -187,43 +121,102 @@ export function migrateReads(db) {
         job.topic_id,
         job.marketplace,
         key,
-        observation?.variant || offer?.variant || '',
+        '',
         url,
-        offer?.title || '',
-        price,
-        observation?.price_condition || '',
-        observation?.stock_status || '',
-        offer?.affiliate_url || '',
-        offer?.id ?? null,
-        offer ? 'offer' : 'discarded',
-        `${reason} (reconstruído de versão anterior)`,
+        '',
+        null,
+        '',
+        '',
+        '',
+        null,
+        'failed',
+        job.error || 'Leitura não concluída',
       );
+      continue;
     }
-    db.prepare('INSERT INTO schema_migrations VALUES(5,?)').run(new Date().toISOString());
-    db.exec('COMMIT');
-  } catch (error) {
-    if (db.isTransaction) db.exec('ROLLBACK');
-    throw error;
+    const observation = db
+      .prepare(
+        'SELECT * FROM platform_observations WHERE marketplace=? AND product_key=? ORDER BY observed_at DESC LIMIT 1',
+      )
+      .get(job.marketplace, key);
+    const offer = db
+      .prepare(
+        "SELECT * FROM offers WHERE marketplace=? AND product_key=? AND source='browser' ORDER BY id LIMIT 1",
+      )
+      .get(job.marketplace, key);
+    const topic = job.topic_id && db.prepare('SELECT * FROM topics WHERE id=?').get(job.topic_id);
+    const price = observation?.price_cents ?? offer?.price_cents ?? null;
+    const outOfRange = topic && price != null && !priceInTopic(price, topic);
+    const reason = offer
+      ? 'Oferta registrada'
+      : !observation
+        ? 'Sem dados da leitura'
+        : observation.stock_status !== 'available'
+          ? observation.stock_status === 'unavailable'
+            ? 'Produto indisponível'
+            : 'Estoque não confirmado na página'
+          : outOfRange
+            ? 'Preço fora da faixa do tema'
+            : 'Sem oferta';
+    insert.run(
+      at,
+      job.id,
+      job.kind,
+      job.topic_id,
+      job.marketplace,
+      key,
+      observation?.variant || offer?.variant || '',
+      url,
+      offer?.title || '',
+      price,
+      observation?.price_condition || '',
+      observation?.stock_status || '',
+      offer?.affiliate_url || '',
+      offer?.id ?? null,
+      offer ? 'offer' : 'discarded',
+      `${reason} (reconstruído de versão anterior)`,
+    );
   }
 }
 
 // Version 6: reads rebuilt by version 5 from connection tests and pre-send refreshes were
 // labelled as offers or discards; live reads of those kinds carry the kind as decision.
-export function migrateRebuiltReads(db) {
-  if (db.prepare('SELECT 1 FROM schema_migrations WHERE version=6').get()) return;
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    db.prepare(
-      "UPDATE product_reads SET decision=kind WHERE kind IN ('validate','refresh') AND decision IN ('offer','discarded') AND json_extract(diagnostics,'$.rebuilt')=1",
-    ).run();
-    db.prepare('INSERT INTO schema_migrations VALUES(6,?)').run(new Date().toISOString());
-    db.exec('COMMIT');
-  } catch (error) {
-    if (db.isTransaction) db.exec('ROLLBACK');
-    throw error;
-  }
+function migrateRebuiltReads(db) {
+  db.prepare(
+    "UPDATE product_reads SET decision=kind WHERE kind IN ('validate','refresh') AND decision IN ('offer','discarded') AND json_extract(diagnostics,'$.rebuilt')=1",
+  ).run();
 }
 
-// Highest version applied by the migrations above. Bump it with every new migration: the
-// store copies the database before applying anything newer than what it holds.
-export const SCHEMA_VERSION = 6;
+// Version 7: indexes for the lists the panel polls (links in Operation, reads by job).
+function readIndexes(db) {
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_product_reads_job ON product_reads(job_id,id);
+    CREATE INDEX IF NOT EXISTS idx_browser_jobs_links ON browser_jobs(id)
+      WHERE kind='product' AND json_extract(payload,'$.link')=1;
+  `);
+}
+
+// Ordered migrations after the base schema. Each runs once, in its own transaction, and is
+// recorded in schema_migrations. Add new ones at the end.
+const MIGRATIONS = [
+  { version: 3, up: migratePlatform },
+  { version: 4, up: migrateOperation },
+  { version: 5, up: migrateReads },
+  { version: 6, up: migrateRebuiltReads },
+  { version: 7, up: readIndexes },
+];
+// The store copies the database before applying anything newer than what it holds.
+export const SCHEMA_VERSION = MIGRATIONS.at(-1).version;
+
+export function runMigrations(db) {
+  for (const { version, up } of MIGRATIONS) {
+    if (db.prepare('SELECT 1 FROM schema_migrations WHERE version=?').get(version)) continue;
+    inTransaction(db, () => {
+      up(db);
+      db.prepare('INSERT INTO schema_migrations VALUES(?,?)').run(
+        version,
+        new Date().toISOString(),
+      );
+    });
+  }
+}
