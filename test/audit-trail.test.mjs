@@ -37,7 +37,7 @@ test('cada leitura registra decisão e motivo, e a auditoria mostra a situação
   assert.equal(stock.reason, 'Estoque não confirmado na página');
   assert.equal(stock.diagnostics.buyButtonCount, 3);
   assert.equal(price.decision, 'discarded');
-  assert.match(price.reason, /R\$ 500,00 fora da faixa do tema \(R\$ 1,00 a R\$ 200,00\)/);
+  assert.match(price.reason, /R\$\s500,00 fora da faixa do tema \(R\$\s1,00 a R\$\s200,00\)/);
   assert.equal(offer.decision, 'offer');
   assert.equal(offer.reason, 'Nova oferta registrada');
   assert.equal(offer.affiliateUrl, 'https://meli.la/teste');
@@ -142,4 +142,31 @@ test('migração reconstrói a auditoria das leituras feitas antes desta versão
     store.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('CSV neutraliza fórmulas vindas das lojas', (t) => {
+  const { platform, product } = fixture(t);
+  product({ title: '=HYPERLINK("http://x","Clique") cafeteira' });
+  product({ title: '@SUM(1) cafeteira' });
+  const csv = platform.auditCsv();
+  assert.doesNotMatch(csv, /;"?=HYPERLINK/);
+  assert.match(csv, /;"'=HYPERLINK\(""http:\/\/x"",""Clique""\) cafeteira";/);
+  assert.match(csv, /;'@SUM\(1\) cafeteira;/);
+});
+
+test('CSV traz todas as leituras, em várias páginas, sem corte', (t) => {
+  const { platform, product } = fixture(t);
+  for (let i = 0; i < 7; i++) product();
+  const chunks = [...platform.auditCsvChunks(3)];
+  assert.equal(chunks.length, 1 + 3, 'cabeçalho + 3 páginas (3, 3, 1)');
+  const rows = chunks.join('').slice(1).trim().split('\r\n');
+  assert.equal(rows.length, 1 + platform.audit({ limit: 1000 }).reads.length);
+  assert.equal(platform.auditCsv(), chunks.join(''));
+});
+
+test('motivo de preço fora da faixa usa o mesmo formato de moeda das mensagens', (t) => {
+  const { platform, product } = fixture(t);
+  product({ priceCents: 150000 });
+  const [read] = platform.audit({ filter: 'discarded' }).reads;
+  assert.match(read.reason, /R\$\s1\.500,00 fora da faixa do tema \(R\$\s1,00 a R\$\s200,00\)/);
 });

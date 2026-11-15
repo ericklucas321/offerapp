@@ -154,7 +154,18 @@ export function createServer({ store, publisher, root, platform }) {
             'cache-control': 'no-store',
             'content-disposition': `attachment; filename=offer-auditoria-${new Date().toISOString().slice(0, 10)}.csv`,
           });
-          return res.end(platform.auditCsv());
+          // One page at a time, yielding between pages so the send queue and the extension
+          // keep running during a long export.
+          for (const chunk of platform.auditCsvChunks()) {
+            if (res.destroyed) return;
+            if (!res.write(chunk))
+              await new Promise((resolve) => {
+                res.once('drain', resolve);
+                res.once('close', resolve);
+              });
+            await new Promise((resolve) => setImmediate(resolve));
+          }
+          return res.end();
         }
         if (route === '/api/whatsapp/groups')
           return reply(res, 200, { ok: true, groups: await publisher.groups() });

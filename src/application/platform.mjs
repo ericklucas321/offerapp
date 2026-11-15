@@ -1,5 +1,10 @@
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
-import { normalizeOfferInput, extractProductKey, detectMarketplace } from '../domain/messages.mjs';
+import {
+  normalizeOfferInput,
+  extractProductKey,
+  detectMarketplace,
+  money,
+} from '../domain/messages.mjs';
 import { repeatAllowed } from '../domain/rules.mjs';
 import { AutomaticPublication } from './automatic-publication.mjs';
 import { automaticTopic, checkAutomaticDelivery } from '../domain/automatic.mjs';
@@ -250,7 +255,8 @@ export class Platform {
     return id;
   }
   links(limit = 20) {
-    const topics = this.topics();
+    const context = this.statusContext();
+    const topics = context.topics;
     return this.store
       .prepare(
         "SELECT * FROM browser_jobs WHERE kind='product' AND json_extract(payload,'$.link')=1 ORDER BY id DESC LIMIT ?",
@@ -265,11 +271,11 @@ export class Platform {
           marketplace: job.marketplace,
           topic: topic?.name || '',
           createdAt: job.created_at,
-          ...this.linkStatus(job, topic),
+          ...this.linkStatus(job, topic, context),
         };
       });
   }
-  linkStatus(job, topic) {
+  linkStatus(job, topic, context = this.statusContext()) {
     if (job.state === 'pending')
       return {
         state: 'waiting',
@@ -292,11 +298,15 @@ export class Platform {
         state: 'blocked',
         detail: this.store.readForJob(job.id)?.reason || 'Produto não virou oferta',
       };
-    return { ...this.offerStatus(offer, topic), title: offer.title };
+    return { ...this.offerStatus(offer, topic, context), title: offer.title };
   }
   // Current send outcome of an offer, with the reason it was or was not sent.
-  offerStatus(offer, topic) {
-    const groupName = (id) => this.groups().find((g) => g.id === id)?.name || id;
+  // Groups and topics change rarely; a list of reads loads them once and passes them along.
+  statusContext() {
+    return { groups: this.groups(), topics: this.topics() };
+  }
+  offerStatus(offer, topic, { groups: allGroups, topics: allTopics } = this.statusContext()) {
+    const groupName = (id) => allGroups.find((g) => g.id === id)?.name || id;
     const deliveries = this.store
       .prepare('SELECT * FROM deliveries WHERE offer_id=? ORDER BY id DESC')
       .all(offer.id);
@@ -317,13 +327,13 @@ export class Platform {
       return { state: 'blocked', detail: 'Resultado incerto; confira em Envios' };
     const topics = topic
       ? [topic]
-      : this.topics().filter((t) =>
+      : allTopics.filter((t) =>
           this.store
             .prepare('SELECT 1 FROM offer_topics WHERE offer_id=? AND topic_id=?')
             .get(offer.id, t.id),
         );
     const groups = [...new Set(topics.flatMap((t) => t.groupIds))].filter((id) =>
-      this.groups().some((g) => g.id === id && g.enabled),
+      allGroups.some((g) => g.id === id && g.enabled),
     );
     const matching = groups.filter((id) => automaticTopic(this.store, offer, id));
     if (!matching.length)
@@ -360,7 +370,8 @@ export class Platform {
         limit <= 20000 &&
         (before === null || (Number.isSafeInteger(before) && before > 0)),
     );
-    const topics = new Map(this.topics().map((t) => [t.id, t]));
+    const context = this.statusContext();
+    const topics = new Map(context.topics.map((t) => [t.id, t]));
     const rows = this.store
       .prepare(
         `SELECT r.* FROM product_reads r WHERE ${filters[filter]} AND (? IS NULL OR r.id<?) ORDER BY r.id DESC LIMIT ?`,
@@ -379,7 +390,7 @@ export class Platform {
         const offer = r.offer_id && this.store.getOffer(r.offer_id);
         const outcome =
           r.decision === 'offer' && offer
-            ? this.offerStatus(offer, topics.get(r.topic_id))
+            ? this.offerStatus(offer, topics.get(r.topic_id), context)
             : { state: r.decision === 'failed' ? 'failed' : 'none', detail: '' };
         return {
           id: r.id,
@@ -406,8 +417,9 @@ export class Platform {
       pagination: { nextCursor: hasMore ? rows.at(-1).id : null },
     };
   }
-  auditCsv() {
-    const { reads } = this.audit({ filter: 'all', limit: 20000 });
+  // Whole audit as CSV, in pages of reads so the caller can yield between them; nothing is
+  // cut off however long the history is.
+  *auditCsvChunks(pageSize = 500) {
     const head = [
       'lido_em',
       'tipo',
@@ -429,10 +441,13 @@ export class Platform {
       'diagnostico',
     ];
     const cell = (v) => {
-      const text = String(v ?? '');
+      let text = String(v ?? '');
+      // Titles and reasons come from store pages: a leading = + - @ (or tab/CR) would make
+      // Excel run the cell as a formula. The apostrophe keeps it as text.
+      if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
       return /[";\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
     };
-    const lines = reads.map((r) =>
+    const line = (r) =>
       [
         r.recordedAt,
         r.kind,
@@ -454,10 +469,18 @@ export class Platform {
         JSON.stringify(r.diagnostics),
       ]
         .map(cell)
-        .join(';'),
-    );
+        .join(';');
     // BOM + semicolons so Excel in pt-BR opens it with accents and columns intact.
-    return '\ufeff' + [head.join(';'), ...lines].join('\r\n') + '\r\n';
+    yield '\ufeff' + head.join(';') + '\r\n';
+    let before = null;
+    do {
+      const page = this.audit({ filter: 'all', before, limit: pageSize });
+      if (page.reads.length) yield page.reads.map(line).join('\r\n') + '\r\n';
+      before = page.pagination.nextCursor;
+    } while (before !== null);
+  }
+  auditCsv() {
+    return [...this.auditCsvChunks()].join('');
   }
   addJob(marketplace, kind, payload, { topicId = null, deliveryId = null } = {}) {
     requireValue(Object.hasOwn(STORES, marketplace));
@@ -885,7 +908,6 @@ export class Platform {
     }
     if (job.kind === 'validate')
       requireValue(o.stockStatus === 'available', 'stock_confirmation_required');
-    const money = (cents) => `R$ ${(cents / 100).toFixed(2).replace('.', ',')}`;
     const stockReason =
       o.stockStatus === 'unavailable'
         ? 'Produto indisponível na página'
