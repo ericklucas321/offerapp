@@ -206,3 +206,24 @@ export function migrateReads(db) {
     throw error;
   }
 }
+
+// Version 6: reads rebuilt by version 5 from connection tests and pre-send refreshes were
+// labelled as offers or discards; live reads of those kinds carry the kind as decision.
+export function migrateRebuiltReads(db) {
+  if (db.prepare('SELECT 1 FROM schema_migrations WHERE version=6').get()) return;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare(
+      "UPDATE product_reads SET decision=kind WHERE kind IN ('validate','refresh') AND decision IN ('offer','discarded') AND json_extract(diagnostics,'$.rebuilt')=1",
+    ).run();
+    db.prepare('INSERT INTO schema_migrations VALUES(6,?)').run(new Date().toISOString());
+    db.exec('COMMIT');
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+// Highest version applied by the migrations above. Bump it with every new migration: the
+// store copies the database before applying anything newer than what it holds.
+export const SCHEMA_VERSION = 6;

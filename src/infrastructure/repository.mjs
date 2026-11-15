@@ -5,10 +5,17 @@ import { DatabaseSync } from 'node:sqlite';
 import { captureStock } from '../shared/capture-contract.mjs';
 import { localClock } from '../domain/rules.mjs';
 import { migrate } from './migrations.mjs';
-import { migratePlatform, migrateOperation, migrateReads } from './platform-schema.mjs';
+import {
+  migratePlatform,
+  migrateOperation,
+  migrateReads,
+  migrateRebuiltReads,
+  SCHEMA_VERSION,
+} from './platform-schema.mjs';
 import { couponPrice } from '../domain/pricing.mjs';
 import { normalizeOfferInput, formatOfferMessage } from '../domain/messages.mjs';
 
+const BRASILIA_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' });
 function isoNow() {
   return new Date().toISOString();
 }
@@ -28,6 +35,7 @@ export class Store {
     fs.mkdirSync(this.dataDir, { recursive: true });
     this.db = new DatabaseSync(path.join(this.dataDir, dbName), { timeout: 5000 });
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+    this.preMigrationBackup = this.backupBeforeMigration();
     this.migrate();
     this.db.exec(
       "UPDATE deliveries SET state='uncertain', last_error='Processo interrompido durante envio; confira o destino antes de tentar novamente.' WHERE state='sending'",
@@ -39,6 +47,25 @@ export class Store {
     migratePlatform(this.db);
     migrateOperation(this.db);
     migrateReads(this.db);
+    migrateRebuiltReads(this.db);
+  }
+
+  // Migrations change data (cancel deliveries, disable groups). An existing database older
+  // than this code is copied first, outside the daily rotation, so an upgrade can be undone.
+  backupBeforeMigration({ dir = path.join(this.dataDir, 'backup') } = {}) {
+    if (
+      !this.db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'")
+        .get()
+    )
+      return null;
+    const version = this.db.prepare('SELECT max(version) AS v FROM schema_migrations').get().v ?? 0;
+    if (version >= SCHEMA_VERSION) return null;
+    fs.mkdirSync(dir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const target = path.join(dir, `offers-antes-da-v${SCHEMA_VERSION}-${stamp}.sqlite`);
+    this.db.exec(`VACUUM INTO '${target.replaceAll("'", "''")}'`);
+    return target;
   }
 
   prepare(sql) {
@@ -73,7 +100,8 @@ export class Store {
   // Daily consistent copy of the database (VACUUM INTO), keeping the newest `keep` files.
   backupIfDue({ dir = path.join(this.dataDir, 'backup'), keep = 7, now = Date.now() } = {}) {
     fs.mkdirSync(dir, { recursive: true });
-    const day = new Date(now).toISOString().slice(0, 10);
+    // Day in Brasília, like the rest of the app (a UTC day would turn at 21:00).
+    const day = BRASILIA_DAY.format(now);
     const target = path.join(dir, `offers-${day}.sqlite`);
     let created = null;
     if (!fs.existsSync(target)) {

@@ -4,7 +4,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { acquireRuntimeLock } from '../src/infrastructure/runtime-lock.mjs';
+import {
+  acquireRuntimeLock,
+  bootTime,
+  BOOT_MARGIN_MS,
+  removeIfUnchanged,
+} from '../src/infrastructure/runtime-lock.mjs';
 test('mesmo banco admite uma instância e liberar não remove lock de outro proprietário', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'offer-lock-'));
   const release = acquireRuntimeLock(dir);
@@ -95,7 +100,7 @@ test('trava recente de recuperação continua indicando outra inicialização em
 
 test('lock gravado antes do último boot é recuperado mesmo que o PID tenha sido reutilizado', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'offer-reboot-lock-'));
-  const beforeBoot = Date.now() - os.uptime() * 1000 - 60_000;
+  const beforeBoot = bootTime() - BOOT_MARGIN_MS - 60_000;
   fs.writeFileSync(
     path.join(dir, '.offer-runtime.lock'),
     JSON.stringify({ pid: process.pid, token: 'before-reboot', startedAt: beforeBoot }),
@@ -132,6 +137,87 @@ test('backup diário cria cópia legível do banco e mantém só as mais recente
       'offers-2026-11-13.sqlite',
       'offers-2026-11-14.sqlite',
     ]);
+  } finally {
+    store.close();
+  }
+});
+
+test('relógio adiantado depois da inicialização não libera a trava de uma instância viva', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'offer-clock-jump-'));
+  // Same as an instance started 20 s after boot whose clock then moved 5 min forward:
+  // its startedAt is now 4m40s "before boot", but the process is alive.
+  fs.writeFileSync(
+    path.join(dir, '.offer-runtime.lock'),
+    JSON.stringify({ pid: process.pid, token: 'alive', startedAt: bootTime() - 280_000 }),
+  );
+  assert.throws(() => acquireRuntimeLock(dir), /runtime_already_running/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, '.offer-runtime.lock'))).token, 'alive');
+});
+
+test('trava abandonada só é removida se ainda for a mesma que foi julgada antiga', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'offer-guard-race-'));
+  const file = path.join(dir, 'guard.lock');
+  fs.writeFileSync(file, 'old');
+  // Another process replaced the stale guard with its own after we read it.
+  fs.writeFileSync(file, 'fresh');
+  assert.equal(removeIfUnchanged(file, 'old'), false);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'fresh');
+  assert.equal(removeIfUnchanged(file, 'fresh'), true);
+  assert.equal(fs.existsSync(file), false);
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('banco de versão anterior é copiado antes da migração; banco atual e novo não', async () => {
+  const { Store } = await import('../src/infrastructure/repository.mjs');
+  const { SCHEMA_VERSION } = await import('../src/infrastructure/platform-schema.mjs');
+  const { DatabaseSync } = await import('node:sqlite');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'offer-premigration-'));
+  let store = new Store({ dataDir: dir });
+  assert.equal(store.preMigrationBackup, null, 'banco novo não precisa de cópia');
+  assert.equal(
+    store.prepare('SELECT max(version) AS v FROM schema_migrations').get().v,
+    SCHEMA_VERSION,
+    'SCHEMA_VERSION acompanha a última migração',
+  );
+  // Simulate a database from version 5 with a connection test rebuilt as a discard.
+  store.prepare('DELETE FROM schema_migrations WHERE version=6').run();
+  store
+    .prepare(
+      `INSERT INTO product_reads(recorded_at,kind,marketplace,decision,reason,diagnostics)
+       VALUES('2026-11-01T00:00:00Z','validate','mercadolivre','discarded','Sem oferta (reconstruído de versão anterior)','{"rebuilt":true}')`,
+    )
+    .run();
+  store.close();
+  store = new Store({ dataDir: dir });
+  try {
+    const copy = store.preMigrationBackup;
+    assert.match(path.basename(copy), /^offers-antes-da-v6-.*\.sqlite$/);
+    const old = new DatabaseSync(copy, { readOnly: true });
+    assert.equal(old.prepare('SELECT max(version) AS v FROM schema_migrations').get().v, 5);
+    old.close();
+    assert.equal(
+      store.prepare("SELECT decision FROM product_reads WHERE kind='validate'").get().decision,
+      'validate',
+    );
+    // The daily rotation does not delete the pre-migration copy.
+    for (let i = 0; i < 3; i++) store.backupIfDue({ now: Date.now() + i * 86400000, keep: 1 });
+    assert.equal(fs.existsSync(copy), true);
+  } finally {
+    store.close();
+  }
+  const again = new Store({ dataDir: dir });
+  assert.equal(again.preMigrationBackup, null, 'banco atualizado não é copiado de novo');
+  again.close();
+});
+
+test('backup diário usa o dia de Brasília', async () => {
+  const { Store } = await import('../src/infrastructure/repository.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'offer-backup-day-'));
+  const store = new Store({ dataDir: dir });
+  try {
+    // 22:30 em Brasília de 10/11 já é 11/11 em UTC.
+    const file = store.backupIfDue({ now: Date.parse('2026-11-11T01:30:00Z') });
+    assert.ok(file.endsWith('offers-2026-11-10.sqlite'));
   } finally {
     store.close();
   }

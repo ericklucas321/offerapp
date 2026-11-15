@@ -6,6 +6,7 @@ import { snapshotFromDocument } from '../src/shared/market-parser.mjs';
 import { captureStock } from '../src/shared/capture-contract.mjs';
 import { RULES } from '../src/domain/rules.mjs';
 import { fixture } from './helpers.mjs';
+import { SCHEMA_VERSION } from '../src/infrastructure/platform-schema.mjs';
 
 // Schedules one automatic delivery and makes it due for the wall-clock queue.
 function scheduled(t) {
@@ -72,7 +73,7 @@ test('reinício preserva oferta, entrega agendada, grupo e mensagem', (t) => {
     );
     assert.equal(
       restarted.db.prepare('SELECT max(version) AS v FROM schema_migrations').get().v,
-      5,
+      SCHEMA_VERSION,
     );
     assert.equal(restarted.db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
   } finally {

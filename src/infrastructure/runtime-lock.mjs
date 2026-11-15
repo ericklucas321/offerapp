@@ -6,8 +6,35 @@ import { randomUUID } from 'node:crypto';
 // A recovery guard older than this was left by a process that crashed mid-recovery.
 const RECOVERY_STALE_MS = 30_000;
 
-function bootTime() {
+// Boot time is derived from the wall clock, which can jump forward after the app started
+// (time sync right after boot, manual or time-zone fix). A lock counts as written before the
+// last boot only beyond this margin; within it the PID check decides.
+export const BOOT_MARGIN_MS = 10 * 60_000;
+
+export function bootTime() {
   return Date.now() - os.uptime() * 1000;
+}
+
+// Removes `file` only if it still holds `expected`. The rename is atomic, so of two processes
+// that both judged the same file stale, only one removes it; a newer file written in between
+// is put back instead of being deleted.
+export function removeIfUnchanged(file, expected) {
+  const tomb = `${file}.${randomUUID()}.stale`;
+  try {
+    fs.renameSync(file, tomb);
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+  const found = fs.readFileSync(tomb, 'utf8');
+  if (found !== expected)
+    try {
+      fs.linkSync(tomb, file);
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+    }
+  fs.rmSync(tomb, { force: true });
+  return found === expected;
 }
 
 function claimRecovery(recovery, text) {
@@ -17,15 +44,16 @@ function claimRecovery(recovery, text) {
       return;
     } catch (guard) {
       if (guard.code !== 'EEXIST') throw guard;
-      let age;
+      let age, content;
       try {
         age = Date.now() - fs.statSync(recovery).mtimeMs;
+        content = fs.readFileSync(recovery, 'utf8');
       } catch (stat) {
         if (stat.code === 'ENOENT') continue;
         throw stat;
       }
       if (attempt > 0 || age < RECOVERY_STALE_MS) throw new Error('runtime_already_running');
-      fs.rmSync(recovery, { force: true });
+      if (!removeIfUnchanged(recovery, content)) throw new Error('runtime_already_running');
     }
   }
   throw new Error('runtime_already_running');
@@ -68,7 +96,8 @@ export function acquireRuntimeLock(dataDir) {
           throw new Error('runtime_lock_invalid');
         // A lock written before the last boot cannot belong to a live process,
         // even if Windows has since reused its PID.
-        const beforeBoot = Number.isFinite(existing.startedAt) && existing.startedAt < bootTime();
+        const beforeBoot =
+          Number.isFinite(existing.startedAt) && existing.startedAt < bootTime() - BOOT_MARGIN_MS;
         if (!beforeBoot) {
           try {
             process.kill(existing.pid, 0);

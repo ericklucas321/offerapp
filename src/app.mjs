@@ -18,6 +18,8 @@ const dataDir = path.resolve(root, process.env.DATA_DIR || 'data');
 const releaseLock = acquireRuntimeLock(dataDir);
 process.on('exit', releaseLock);
 const store = new Store({ dataDir });
+if (store.preMigrationBackup)
+  console.log(`Cópia antes da atualização: ${store.preMigrationBackup}`);
 const publisher = new WhatsAppPublisher({ dataDir: store.dataDir });
 const policy = new PublicationPolicy({ store });
 const platform = new Platform({ store, policy, publisherReady: () => publisher.isReady() });
