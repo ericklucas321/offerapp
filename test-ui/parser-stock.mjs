@@ -51,6 +51,31 @@ try {
   assert.equal(doc.stock, true);
   results.push('schema.org InStock');
 
+  doc = await read(
+    buyBox('') +
+      `<ul class="ui-pdp-buy-box-offers"><li class="ui-pdp-buy-box-offers__offer-list-item">
+      <p>Outro vendedor (+50 disponíveis)</p><button>Comprar agora</button></li></ul></div>`,
+  );
+  assert.deepEqual(doc.stockSignals, [], 'estoque de outro vendedor não conta');
+  assert.equal(doc.stock, false);
+  results.push('estoque só de outro vendedor');
+
+  doc = await read(
+    buyBox('') +
+      others +
+      '<script type="application/ld+json">{"@type":"Product","offers":{"availability":"https://schema.org/InStock"}}</script>',
+  );
+  assert.equal(doc.schemaInStock, false, 'schema.org de catálogo não comprova este anúncio');
+  assert.equal(doc.stock, false);
+  results.push('schema.org em catálogo');
+
+  doc = await read(
+    buyBox('Estoque disponível').replace('</button>', '</button><button>Comprar agora</button>') +
+      '</div>',
+  );
+  assert.equal(doc.buyEnabled, false, 'dois botões próprios são ambíguos');
+  results.push('dois botões de compra');
+
   doc = await read(buyBox('Sem estoque') + '</div>');
   assert.equal(doc.stock, false);
   assert.equal(doc.stockUnavailable, true);
@@ -62,4 +87,4 @@ try {
 } finally {
   await browser.close();
 }
-console.log(`Leitor de estoque: ${results.length}/6 cenários (${results.join(', ')})`);
+console.log(`Leitor de estoque: ${results.length}/9 cenários (${results.join(', ')})`);

@@ -5,6 +5,18 @@ import { AutomaticPublication } from './automatic-publication.mjs';
 import { automaticTopic, checkAutomaticDelivery } from '../domain/automatic.mjs';
 
 const LEASE_EXPIRED = 'Tempo de leitura esgotado; a leitura será repetida.';
+const VALIDATE_EXPIRED =
+  'O navegador não concluiu o teste em 3 minutos. Deixe a aba da loja aberta e teste de novo.';
+// What happens after a read expires, per kind. Only refresh (by preflight) and a pasted link
+// (re-queued once) are read again; the message must not promise more than that.
+const EXPIRED = {
+  refresh: LEASE_EXPIRED,
+  link: 'Tempo de leitura esgotado; o link volta para a fila uma vez.',
+  linkFinal: 'Tempo de leitura esgotado duas vezes; adicione o link de novo.',
+  product: 'Tempo de leitura esgotado; o produto será lido de novo se voltar na próxima busca.',
+  search: 'Tempo de leitura esgotado; a busca roda de novo no próximo ciclo.',
+  validate: VALIDATE_EXPIRED,
+};
 const MAX_CONSECUTIVE_EXPIRIES = 3;
 export const STORES = { mercadolivre: 'Mercado Livre', amazon: 'Amazon', shopee: 'Shopee' };
 const hash = (v) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
@@ -226,6 +238,13 @@ export class Platform {
     const marketplace = detectMarketplace(productUrl);
     requireValue(marketplace && extractProductKey(marketplace, productUrl), 'invalid_url');
     requireValue(topic.stores.includes(marketplace), 'link_store_not_in_topic');
+    // claimJob only hands out reads of a validated store; a link for any other store would
+    // wait forever.
+    requireValue(
+      this.store.prepare('SELECT state FROM store_connections WHERE marketplace=?').get(marketplace)
+        ?.state === 'ready',
+      'link_store_not_ready',
+    );
     const id = this.addJob(marketplace, 'product', { productUrl, link: true }, { topicId });
     this.store.event('link_added', null, { jobId: id, topicId, marketplace });
     return id;
@@ -520,46 +539,39 @@ export class Platform {
   expireJobs() {
     const now = new Date(this.now()).toISOString();
     const expired = this.store
-      .prepare(
-        "SELECT id,marketplace,kind FROM browser_jobs WHERE state='running' AND leased_until<?",
-      )
+      .prepare("SELECT * FROM browser_jobs WHERE state='running' AND leased_until<?")
       .all(now);
-    // A connection left "validating" without a live test (e.g. expired before an update)
-    // must not keep the button locked.
+    for (const job of expired) {
+      const payload = JSON.parse(job.payload);
+      const link = job.kind === 'product' && payload.link === true;
+      const reason = link
+        ? payload.retried
+          ? EXPIRED.linkFinal
+          : EXPIRED.link
+        : EXPIRED[job.kind] || LEASE_EXPIRED;
+      if (link && !payload.retried)
+        this.store
+          .prepare(
+            "UPDATE browser_jobs SET state='pending',leased_until=NULL,payload=? WHERE id=? AND state='running'",
+          )
+          .run(JSON.stringify({ ...payload, retried: true }), job.id);
+      else
+        this.store
+          .prepare("UPDATE browser_jobs SET state='failed',error=? WHERE id=? AND state='running'")
+          .run(reason, job.id);
+      this.recordRead(job, { decision: 'failed', reason });
+    }
+    // A connection left "validating" without a live test (expired just now, or before an
+    // update) must end with a visible answer instead of keeping the button locked.
     this.store
       .prepare(
         "UPDATE store_connections SET state='attention',last_error=? WHERE state='validating' AND NOT EXISTS (SELECT 1 FROM browser_jobs j WHERE j.marketplace=store_connections.marketplace AND j.kind='validate' AND (j.state='pending' OR (j.state='running' AND j.leased_until>=?)))",
       )
-      .run(
-        'O navegador não concluiu o teste em 3 minutos. Deixe a aba da loja aberta e teste de novo.',
-        now,
-      );
-    if (!expired.length) return;
-    this.store
-      .prepare(
-        "UPDATE browser_jobs SET state='failed',error=? WHERE state='running' AND leased_until<?",
-      )
-      .run(LEASE_EXPIRED, now);
-    for (const { id } of expired)
-      this.recordRead(this.store.prepare('SELECT * FROM browser_jobs WHERE id=?').get(id), {
-        decision: 'failed',
-        reason: LEASE_EXPIRED,
-      });
+      .run(VALIDATE_EXPIRED, now);
     // One expired read is usually a closed tab or a sleeping computer, not a blocked account.
     // Suspend the store only after several consecutive expirations without any result.
     for (const { marketplace, kind } of expired) {
-      // A connection test the user is waiting on must end with a visible answer.
-      if (kind === 'validate') {
-        this.store
-          .prepare(
-            "UPDATE store_connections SET state='attention',last_error=? WHERE marketplace=? AND state='validating'",
-          )
-          .run(
-            'O navegador não concluiu o teste em 3 minutos. Deixe a aba da loja aberta e teste de novo.',
-            marketplace,
-          );
-        continue;
-      }
+      if (kind === 'validate') continue;
       const key = `lease_expiries_${marketplace}`;
       const count = Number(this.store.setting(key, '0')) + 1;
       if (count >= MAX_CONSECUTIVE_EXPIRIES) {
@@ -998,7 +1010,9 @@ export class Platform {
     if (
       this.store
         .prepare(
-          "SELECT 1 FROM browser_jobs WHERE state IN ('pending','running') AND kind IN ('search','product')",
+          // Only reads the browser can still take count: a job of a suspended store must not
+          // stop the searches of every other store.
+          "SELECT 1 FROM browser_jobs j JOIN store_connections c ON c.marketplace=j.marketplace WHERE j.state IN ('pending','running') AND j.kind IN ('search','product') AND c.state='ready'",
         )
         .get()
     )

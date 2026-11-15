@@ -8,6 +8,7 @@ const messages = {
   publication_paused: 'Operação pausada. Use Iniciar na barra superior.',
   link_topic_required: 'Escolha um tema ativo para o link.',
   link_store_not_in_topic: 'A loja deste link não está habilitada no tema escolhido.',
+  link_store_not_ready: 'Valide a conexão desta loja em Configurações antes de adicionar o link.',
   invalid_whatsapp_group: 'Escolha um grupo da conta conectada.',
   whatsapp_not_connected: 'Conecte o WhatsApp em Configurações.',
   whatsapp_dependencies_missing: 'Execute INSTALAR.bat para instalar a conexão do WhatsApp.',

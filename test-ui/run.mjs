@@ -82,6 +82,13 @@ try {
     await page.locator('#linkForm [name=productUrl]').fill(productUrl);
     await page.locator('#linkForm [name=topicId]').selectOption({ label: 'Casa' });
     await page.getByRole('button', { name: 'Adicionar link' }).click();
+    await waitToast('Valide a conexão desta loja');
+    assert.equal(fixture.platform.links().length, 0);
+    // The store is external; mark it validated in the disposable database.
+    fixture.store
+      .prepare("UPDATE store_connections SET state='ready' WHERE marketplace='mercadolivre'")
+      .run();
+    await page.getByRole('button', { name: 'Adicionar link' }).click();
     await waitToast('Link adicionado');
     await page.locator('#linkRows').filter({ hasText: 'pausada' }).waitFor();
     assert.equal(fixture.platform.links().length, 1);

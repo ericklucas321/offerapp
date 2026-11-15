@@ -260,16 +260,26 @@ export function extractMarketDocument() {
       /^comprar agora$/i.test(e.innerText.trim()) &&
       (selectedOffer || !e.closest(otherOffers)),
   );
+  // Stock text of other sellers on a catalog page says nothing about this listing.
+  let ownText = purchaseText;
+  if (!selectedOffer)
+    for (const other of purchase.querySelectorAll(otherOffers))
+      ownText = ownText.replace(other.innerText || '', ' ');
   const stockSignals = [
-    /estoque dispon[ií]vel/i.test(purchaseText) && 'Estoque disponível',
-    /[uú]ltim[ao]s? dispon[ií]ve(?:l|is)/i.test(purchaseText) && 'Último disponível',
-    /\(?\+?\d+\s+dispon[ií]veis\)?/i.test(purchaseText) && 'Quantidade disponível',
+    /estoque dispon[ií]vel/i.test(ownText) && 'Estoque disponível',
+    /[uú]ltim[ao]s? dispon[ií]ve(?:l|is)/i.test(ownText) && 'Último disponível',
+    /\(?\+?\d+\s+dispon[ií]veis\)?/i.test(ownText) && 'Quantidade disponível',
   ].filter(Boolean);
-  const schemaInStock = schemas.some((sc) =>
-    (Array.isArray(sc.offers) ? sc.offers : sc.offers ? [sc.offers] : []).some((o) =>
-      /InStock/i.test(String(o?.availability || '')),
-    ),
-  );
+  // On a catalog page (other sellers listed, or one seller selected) the page's schema.org
+  // offer describes the buy-box winner, not necessarily this listing: it is not evidence.
+  const catalog = Boolean(selectedOffer || main.querySelector(otherOffers));
+  const schemaInStock =
+    !catalog &&
+    schemas.some((sc) =>
+      (Array.isArray(sc.offers) ? sc.offers : sc.offers ? [sc.offers] : []).some((o) =>
+        /InStock/i.test(String(o?.availability || '')),
+      ),
+    );
   const variants = Array.from(
     main.querySelectorAll(
       '[data-testid*="variation"] [aria-selected="true"],.ui-pdp-variations__picker [aria-checked="true"],.ui-pdp-variations__selected-label,.ui-pdp-outside_variations__title',
@@ -322,7 +332,7 @@ export function extractMarketDocument() {
         purchaseText,
       ),
     buyEnabled:
-      buyButtons.length >= 1 &&
+      buyButtons.length === 1 &&
       !buyButtons[0].disabled &&
       buyButtons[0].getAttribute('aria-disabled') !== 'true',
     priceContext: main.querySelector('.ui-pdp-price')?.innerText || prices[0]?.context || '',

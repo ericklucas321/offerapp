@@ -303,3 +303,70 @@ test('instalação nova começa pausada', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('link de loja não validada é recusado e não trava as buscas das outras lojas', (t) => {
+  const { store, platform } = fixture(t);
+  platform.saveTopic({
+    id: 1,
+    name: 'Casa',
+    keywords: ['cafeteira'],
+    stores: ['mercadolivre', 'amazon'],
+    groupIds: ['123@g.us'],
+    minCents: 100,
+    maxCents: 20000,
+  });
+  assert.throws(
+    () => platform.addLink({ productUrl: 'https://www.amazon.com.br/dp/B0ABCDEFGH', topicId: 1 }),
+    /link_store_not_ready/,
+  );
+  // A read left pending for a store that is no longer validated (e.g. suspended
+  // after it was queued) must not stop the searches of a validated store.
+  platform.addJob(
+    'amazon',
+    'product',
+    { productUrl: 'https://www.amazon.com.br/dp/B0ABCDEFGH' },
+    { topicId: 1 },
+  );
+  platform.tick(true);
+  const searches = store
+    .prepare("SELECT marketplace FROM browser_jobs WHERE kind='search' AND state='pending'")
+    .all();
+  assert.deepEqual(
+    searches.map((s) => s.marketplace),
+    ['mercadolivre'],
+  );
+});
+
+test('link expirado volta para a fila uma vez; na segunda expiração pede para adicionar de novo', (t) => {
+  const { store, platform, setNow, now } = fixture(t);
+  const url = 'https://produto.mercadolivre.com.br/MLB-555555555-cafeteira';
+  const id = platform.addLink({ productUrl: url, topicId: 1 });
+  assert.equal(platform.claimJob().id, id);
+  setNow(now() + 181000);
+  platform.expireJobs();
+  assert.equal(store.prepare('SELECT state FROM browser_jobs WHERE id=?').get(id).state, 'pending');
+  assert.equal(platform.links()[0].state, 'waiting');
+  assert.equal(platform.claimJob().id, id);
+  setNow(now() + 181000);
+  platform.expireJobs();
+  const [link] = platform.links();
+  assert.equal(link.state, 'blocked');
+  assert.match(link.detail, /adicione o link de novo/);
+});
+
+test('produto de busca expirado não promete repetição que não acontece', (t) => {
+  const { store, platform, setNow, now } = fixture(t);
+  const id = platform.addJob(
+    'mercadolivre',
+    'product',
+    { productUrl: 'https://produto.mercadolivre.com.br/MLB-555555555-cafeteira' },
+    { topicId: 1 },
+  );
+  platform.claimJob();
+  setNow(now() + 181000);
+  platform.expireJobs();
+  const job = store.prepare('SELECT state,error FROM browser_jobs WHERE id=?').get(id);
+  assert.equal(job.state, 'failed');
+  assert.doesNotMatch(job.error, /será repetida/);
+  assert.match(job.error, /próxima busca/);
+});
