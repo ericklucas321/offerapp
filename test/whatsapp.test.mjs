@@ -239,3 +239,19 @@ test('sessão Baileys persiste e restaura credenciais em disco sem conectar à r
   const restored = await real.useMultiFileAuthState(path.join(publisher.dataDir, 'wa-auth'));
   assert.deepEqual(restored.state.creds.signedIdentityKey.public, restoredId);
 });
+test('conexão usa a versão atual do WhatsApp Web e cai na versão do pacote se a consulta falhar', async () => {
+  for (const [latest, expected] of [
+    [async () => ({ version: [2, 3000, 1057552367], isLatest: true }), [2, 3000, 1057552367]],
+    [async () => ({ version: [2, 3000, 1], isLatest: false }), undefined],
+    [async () => Promise.reject(new Error('offline')), undefined],
+  ]) {
+    const deps = dependencies();
+    let options;
+    deps.baileys.fetchLatestWaWebVersion = latest;
+    deps.baileys.default = (o) => ((options = o), deps.socket);
+    const publisher = setup(async () => deps);
+    await publisher.connect();
+    assert.deepEqual(options.version, expected);
+    await publisher.close();
+  }
+});

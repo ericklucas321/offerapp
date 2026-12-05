@@ -105,6 +105,9 @@ export class WhatsAppPublisher {
     fs.mkdirSync(path.join(this.dataDir, 'wa-auth'), { recursive: true });
     const { default: makeWASocket, useMultiFileAuthState, DisconnectReason } = baileys;
     const { state, saveCreds } = await useMultiFileAuthState(path.join(this.dataDir, 'wa-auth'));
+    // The WhatsApp Web version bundled in Baileys gets old and is refused with code 405;
+    // ask WhatsApp for the current one and keep the bundled version if that fails.
+    const latest = await baileys.fetchLatestWaWebVersion?.({ timeout: 10000 }).catch(() => null);
     if (generation !== this.generation) throw new Error('whatsapp_connection_cancelled');
     const sock = makeWASocket({
       auth: state,
@@ -113,6 +116,7 @@ export class WhatsAppPublisher {
       markOnlineOnConnect: false,
       syncFullHistory: false,
       browser: ['Offer Machine', 'Chrome', '3.1'],
+      ...(latest?.isLatest && Array.isArray(latest.version) ? { version: latest.version } : {}),
     });
     this.sock = sock;
     sock.ev.on('creds.update', () => {
