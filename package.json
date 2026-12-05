@@ -17,7 +17,8 @@
     "format:check": "prettier src public extension scripts test test-ui/*.mjs --check",
     "verify": "npm run build:extension && npm run check && npm test && npm run format:check",
     "build:package": "npm run build:extension && node scripts/build-package.mjs",
-    "test:coverage": "node scripts/coverage.mjs"
+    "test:coverage": "node scripts/coverage.mjs",
+    "build:desktop": "node scripts/build-desktop.mjs"
   },
   "optionalDependencies": {
     "@whiskeysockets/baileys": "6.7.24",
