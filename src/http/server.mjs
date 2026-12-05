@@ -193,6 +193,11 @@ export function createServer({ store, publisher, root, platform }) {
           });
         if (route === '/api/platform/topics')
           return reply(res, 200, { ok: true, topics: platform.saveTopic(data) });
+        if (route === '/api/platform/test')
+          return reply(res, 202, {
+            ok: true,
+            diagnostic: platform.startDiagnostic(data.marketplace),
+          });
         if (route === '/api/platform/validate')
           return reply(res, 202, {
             ok: true,

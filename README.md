@@ -9,7 +9,7 @@ Execute `INSTALAR.bat` na primeira instalação. Depois, abra o aplicativo com `
 ## Configurar e usar
 
 1. Em **Configurações → Conexões**, conecte o WhatsApp e a extensão do navegador. A extensão atual é a **0.4.2**: extraia o download, carregue a pasta em `chrome://extensions` ou `edge://extensions` e clique **Conectar extensão** no painel. Depois de atualizar os arquivos, recarregue a extensão.
-2. Valide cada loja com um produto real, usando sua conta afiliada conectada no navegador.
+2. Valide cada loja com um produto real, usando sua conta afiliada conectada no navegador. **Testar agora** faz o mesmo sem link: pesquisa um produto, lê preço, estoque e link afiliado e mostra cada etapa com o tempo gasto.
 3. Em **Grupos**, habilite os grupos que podem receber ofertas e defina horários e intervalo. Os horários usam Brasília. Início igual ao fim permite 24 horas.
 4. Em **Temas e preços**, defina palavras-chave, lojas, faixa de preço e grupos de destino.
 5. Clique **Iniciar** na barra superior. **Pausar** interrompe novas buscas, leituras de produto e envios.
@@ -17,6 +17,8 @@ Execute `INSTALAR.bat` na primeira instalação. Depois, abra o aplicativo com `
 Com a operação ativa, o Offer pesquisa os temas a cada 30 minutos, lê cada produto no navegador, gera o link afiliado e envia aos grupos do tema o que cumpre as regras. Não há aprovação manual.
 
 Para incluir um produto específico, use **Adicionar por link** na tela Operação: cole o link e escolha o tema. O produto passa pela mesma leitura e pelas mesmas regras do tema; a lista de links mostra se foi para a fila ou por que não será enviado.
+
+A extensão faz as leituras numa janela minimizada própria, sem tirar o foco do que você está usando. Página que não abre ou produto ilegível falha só aquele produto. Conta deslogada ou verificação suspende a loja; o gerador afiliado só suspende após falhar em 3 produtos seguidos. Uma loja suspensa é testada de novo a cada ciclo de busca com o último produto lido e volta sozinha quando o teste passa.
 
 Instalação nova começa pausada. Ao reiniciar, o aplicativo mantém o estado escolhido. Computador, aplicativo e navegador precisam permanecer ativos.
 

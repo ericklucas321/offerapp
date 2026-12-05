@@ -912,3 +912,17 @@ footer {
   display: block;
   overflow-wrap: anywhere;
 }
+.diagnostic-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  display: grid;
+  gap: 4px;
+}
+.diagnostic-steps .ok {
+  color: var(--good);
+}
+.diagnostic-steps .failed {
+  color: var(--bad);
+}

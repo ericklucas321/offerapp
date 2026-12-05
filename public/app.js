@@ -487,7 +487,27 @@ function updateConnectionStatus() {
       !p.bridgeConnected || connection.state === 'validating',
     );
     if (button) button.title = !p.bridgeConnected ? 'Conecte primeiro a extensão ao painel.' : '';
+    renderDiagnostic(connection.marketplace, p.diagnostics?.[connection.marketplace], p);
   }
+}
+function renderDiagnostic(marketplace, d, p) {
+  const list = $('diagnostic-' + marketplace),
+    error = $('diagnosticError-' + marketplace),
+    button = document.querySelector(`[data-test-store="${marketplace}"]`);
+  if (!list || !error) return;
+  const running = d?.state === 'running';
+  actionState(button, running ? 'Testando…' : 'Testar agora', !p.bridgeConnected || running);
+  const steps = d?.steps || [];
+  list.hidden = !steps.length && !running;
+  list.innerHTML =
+    steps
+      .map(
+        (s) =>
+          `<li class="${s.ok ? 'ok' : 'failed'}">${s.ok ? '✓' : '✗'} ${esc(stepLabels[s.name] || s.name)} · ${(s.ms / 1000).toFixed(1)} s${s.ok || !s.detail ? '' : ` — ${esc(s.detail)}`}</li>`,
+      )
+      .join('') + (running ? '<li class="muted">Em andamento…</li>' : '');
+  error.textContent = d?.state === 'failed' ? d.error : '';
+  error.hidden = d?.state !== 'failed';
 }
 function renderSettings() {
   document
@@ -502,7 +522,7 @@ function renderSettings() {
     <div class="settings-grid">${Object.entries(names)
       .map(
         ([key, label]) =>
-          `<article class="settings-card"><h3>${label}</h3><span id="state-${key}" class="badge neutral">Aguardando conexão</span><p>${key === 'mercadolivre' ? 'Entre na sua conta e confira se a ferramenta de afiliados aparece na página do produto.' : 'Conclua seu cadastro de afiliado e entre na conta antes de validar.'}</p><form data-validate-store="${key}"><label>Link de um produto<input name="productUrl" type="url" required placeholder="https://…"></label><p id="error-${key}" class="inline-error" hidden></p><button type="submit" class="secondary">Validar conexão</button></form></article>`,
+          `<article class="settings-card"><h3>${label}</h3><span id="state-${key}" class="badge neutral">Aguardando conexão</span><p>${key === 'mercadolivre' ? 'Entre na sua conta e confira se a ferramenta de afiliados aparece na página do produto.' : 'Conclua seu cadastro de afiliado e entre na conta antes de validar.'}</p><form data-validate-store="${key}"><label>Link de um produto<input name="productUrl" type="url" required placeholder="https://…"></label><p id="error-${key}" class="inline-error" hidden></p><button type="submit" class="secondary">Validar conexão</button></form><div class="form-actions"><button type="button" class="secondary" data-test-store="${key}">Testar agora</button></div><p class="muted">Testar agora pesquisa um produto e lê preço, estoque e link afiliado de ponta a ponta, sem precisar de link.</p><ol id="diagnostic-${key}" class="diagnostic-steps" hidden></ol><p id="diagnosticError-${key}" class="inline-error" hidden></p></article>`,
       )
       .join('')}</div>`;
     $('pairExtension').onclick = (e) =>
@@ -564,6 +584,17 @@ function renderSettings() {
             await refresh(true);
           });
         }),
+    );
+    target.querySelectorAll('[data-test-store]').forEach(
+      (button) =>
+        (button.onclick = (e) =>
+          act(e.currentTarget, async () => {
+            if (!view.platform?.bridgeConnected)
+              throw new Error('Conecte primeiro a extensão ao painel.');
+            await api('/api/platform/test', { marketplace: button.dataset.testStore });
+            toast('Teste iniciado no navegador. As etapas aparecem aqui conforme terminam.');
+            await refresh(true);
+          })),
     );
     updateConnectionStatus();
   }

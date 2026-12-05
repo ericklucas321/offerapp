@@ -49,6 +49,7 @@ const AFFILIATE_STREAK_LIMIT = 3;
 // Refresh failures preflight reads again (up to REFRESH_FAILURE_LIMIT in a row).
 const RETRY_CODES = new Set([...TRANSIENT_CODES, ...AFFILIATE_CODES]);
 const REFRESH_FAILURE_LIMIT = 3;
+const DEFAULT_PROBE_KEYWORD = 'fone de ouvido bluetooth';
 const cleanSteps = (steps) =>
   Array.isArray(steps)
     ? steps.slice(0, 12).map((step) => ({
@@ -243,6 +244,7 @@ export class Platform {
           )
           .get()?.error || '',
       bridgeConnected: this.bridgeConnected(),
+      diagnostics: Object.fromEntries(Object.keys(STORES).map((m) => [m, this.diagnostic(m)])),
       nextSearchAt: this.store.setting('next_search_at'),
       lastSearchAt: this.store.setting('last_search_at'),
       pendingJobs: this.store
@@ -573,12 +575,51 @@ export class Platform {
       .run(marketplace);
     return this.addJob(marketplace, 'validate', { productUrl });
   }
+  // "Testar agora": a search and the first product found, end to end, with each step recorded.
+  startDiagnostic(marketplace) {
+    requireValue(Object.hasOwn(STORES, marketplace));
+    this.expireJobs();
+    if (this.diagnostic(marketplace).state === 'running') return this.diagnostic(marketplace);
+    const keyword =
+      this.topics().find((t) => t.enabled && t.stores.includes(marketplace))?.keywords[0] ||
+      DEFAULT_PROBE_KEYWORD;
+    const id = this.addJob(marketplace, 'search', { keyword, diagnostic: true });
+    this.store.setSetting(`diagnostic_job_${marketplace}`, String(id));
+    return this.diagnostic(marketplace);
+  }
+  diagnostic(marketplace) {
+    const id = Number(this.store.setting(`diagnostic_job_${marketplace}`, '0'));
+    const search = id && this.store.prepare('SELECT * FROM browser_jobs WHERE id=?').get(id);
+    if (!search) return { state: 'idle', steps: [], error: '', startedAt: '' };
+    const product = this.store
+      .prepare(
+        "SELECT * FROM browser_jobs WHERE kind='validate' AND json_extract(payload,'$.diagnosticOf')=? ORDER BY id DESC LIMIT 1",
+      )
+      .get(id);
+    const steps = [search, product]
+      .filter(Boolean)
+      .flatMap((job) => JSON.parse(job.result || '{}').steps || []);
+    const last = product || search;
+    const state = ['pending', 'running'].includes(last.state)
+      ? 'running'
+      : last.state === 'done' && product
+        ? 'ok'
+        : 'failed';
+    const error =
+      state !== 'failed'
+        ? ''
+        : last.error ||
+          (last.state === 'done'
+            ? 'A busca não encontrou produtos desta loja.'
+            : 'Teste cancelado.');
+    return { state, steps, error, startedAt: search.created_at };
+  }
   claimJob() {
     this.store.setSetting('bridge_last_seen', String(this.now()));
     this.expireJobs();
     const job = this.store
       .prepare(
-        "SELECT j.* FROM browser_jobs j JOIN store_connections c ON c.marketplace=j.marketplace WHERE j.state='pending' AND (j.kind='validate' OR (? AND c.state='ready')) ORDER BY CASE j.kind WHEN 'refresh' THEN 0 WHEN 'validate' THEN 1 ELSE 2 END,j.id LIMIT 1",
+        "SELECT j.* FROM browser_jobs j JOIN store_connections c ON c.marketplace=j.marketplace WHERE j.state='pending' AND (j.kind='validate' OR json_extract(j.payload,'$.diagnostic')=1 OR (? AND c.state='ready')) ORDER BY CASE j.kind WHEN 'refresh' THEN 0 WHEN 'validate' THEN 1 ELSE 2 END,j.id LIMIT 1",
       )
       .get(this.store.operationActive() ? 1 : 0);
     if (!job) return null;
@@ -679,8 +720,11 @@ export class Platform {
       diagnostics: { ...(code ? { code } : {}), ...(steps.length ? { steps } : {}) },
     });
     if (job.kind === 'search' && code === 'search_read_failed') return;
-    const productJob = ['product', 'refresh'].includes(job.kind);
-    if (AFFILIATE_CODES.has(code) && job.kind !== 'validate') {
+    // "Testar agora" reads its product like the operation does; only a test with a link the
+    // user gave decides the store on any failure.
+    const userTest = job.kind === 'validate' && JSON.parse(job.payload).diagnostic !== true;
+    const productJob = !userTest && ['product', 'refresh', 'validate'].includes(job.kind);
+    if (AFFILIATE_CODES.has(code) && !userTest) {
       const key = `affiliate_failures_${job.marketplace}`;
       const streak = Number(this.store.setting(key, '0')) + 1;
       if (streak >= AFFILIATE_STREAK_LIMIT) {
@@ -693,7 +737,7 @@ export class Platform {
       }
       this.store.setSetting(key, String(streak));
     } else if (
-      job.kind === 'validate' ||
+      userTest ||
       ACCOUNT_CODES.has(code) ||
       !(productJob
         ? PRODUCT_CODES.has(code) || TRANSIENT_CODES.has(code)
@@ -724,8 +768,20 @@ export class Platform {
   }
   finishJob(job, result, receiptHash) {
     const id = job.id;
+    const diagnostic = JSON.parse(job.payload).diagnostic === true;
     this.store.transaction(() => {
-      if (job.kind === 'search') {
+      if (job.kind === 'search' && diagnostic) {
+        requireValue(Array.isArray(result.urls) && result.urls.length <= 20);
+        const productUrl = result.urls.find(
+          (u) => detectMarketplace(u) === job.marketplace && extractProductKey(job.marketplace, u),
+        );
+        if (productUrl)
+          this.addJob(job.marketplace, 'validate', {
+            productUrl,
+            diagnostic: true,
+            diagnosticOf: job.id,
+          });
+      } else if (job.kind === 'search') {
         requireValue(Array.isArray(result.urls) && result.urls.length <= 20);
         const topic = this.topics().find((t) => t.id === job.topic_id);
         if (topic?.enabled)
@@ -766,7 +822,8 @@ export class Platform {
   }
   observe(job, result) {
     const o = result.observation,
-      requested = JSON.parse(job.payload).productUrl;
+      requestedPayload = JSON.parse(job.payload),
+      requested = requestedPayload.productUrl;
     requireValue(o && o.affiliateObserved === true && typeof o.observedAt === 'string');
     this.store.setSetting(`affiliate_failures_${job.marketplace}`, '0');
     const age = this.now() - Date.parse(o.observedAt);
@@ -955,7 +1012,13 @@ export class Platform {
     }
     if (job.kind === 'refresh') {
       requireValue(offer, 'offer_not_found');
-    } else if (eligible && o.stockStatus === 'available') {
+    } else if (
+      eligible &&
+      o.stockStatus === 'available' &&
+      // Automatic tests and "Testar agora" check the store; they must not add offers.
+      !requestedPayload.diagnostic &&
+      !requestedPayload.probe
+    ) {
       if (
         !offer ||
         (offer.published_at &&
@@ -1132,7 +1195,37 @@ export class Platform {
           created++;
         }
       }
-    if (!created) return;
+    // A store suspended by a failed read is tested again once per cycle with its last product,
+    // so a session restored in the browser brings the operation back without the user.
+    let probes = 0;
+    for (const marketplace of new Set(
+      this.topics()
+        .filter((t) => t.enabled)
+        .flatMap((t) => t.stores),
+    )) {
+      const connection = this.store
+        .prepare('SELECT state FROM store_connections WHERE marketplace=?')
+        .get(marketplace);
+      if (connection?.state !== 'attention') continue;
+      const testing = this.store
+        .prepare(
+          "SELECT 1 FROM browser_jobs WHERE marketplace=? AND state IN ('pending','running') AND (kind='validate' OR json_extract(payload,'$.diagnostic')=1)",
+        )
+        .get(marketplace);
+      const known = this.store
+        .prepare(
+          'SELECT product_url FROM platform_observations WHERE marketplace=? ORDER BY observed_at DESC LIMIT 1',
+        )
+        .get(marketplace);
+      if (testing || !known) continue;
+      this.addJob(marketplace, 'validate', { productUrl: known.product_url, probe: true });
+      probes++;
+    }
+    if (!created && !probes) return;
+    if (!created) {
+      this.store.setSetting('next_search_at', new Date(this.now() + 1800000).toISOString());
+      return;
+    }
     this.store.setSetting('last_search_at', new Date(this.now()).toISOString());
     this.store.setSetting('next_search_at', new Date(this.now() + 1800000).toISOString());
   }
