@@ -346,9 +346,22 @@ function diagnosticsText(d) {
   if ('buyButtonCount' in d && d.buyButtonCount !== null)
     parts.push(`botões "Comprar agora": ${d.buyButtonCount}`);
   if ('buyEnabled' in d) parts.push(`compra habilitada: ${d.buyEnabled ? 'sim' : 'não'}`);
+  const failed = Array.isArray(d.steps) ? d.steps.find((s) => !s.ok) : null;
+  if (failed)
+    parts.push(
+      `parou em: ${stepLabels[failed.name] || failed.name} (${Math.round(failed.ms / 1000)} s)`,
+    );
   if (d.code) parts.push(`código: ${d.code}`);
   return parts.join(' · ');
 }
+const stepLabels = {
+  open_page: 'abrir página',
+  read_search: 'ler busca',
+  read_product: 'ler produto',
+  open_affiliate: 'abrir gerador afiliado',
+  read_affiliate: 'ler link afiliado',
+  save_result: 'salvar resultado',
+};
 function renderAudit() {
   document
     .querySelectorAll('[data-audit-filter]')

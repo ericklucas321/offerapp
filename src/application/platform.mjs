@@ -24,6 +24,41 @@ const EXPIRED = {
   validate: VALIDATE_EXPIRED,
 };
 const MAX_CONSECUTIVE_EXPIRIES = 3;
+// Errors that mean the store account itself needs the user (login, captcha, block).
+const ACCOUNT_CODES = new Set([
+  'store_verification_required',
+  'store_login_required',
+  'source_browser_login_required',
+  'source_browser_challenge',
+  'source_browser_login_attempt_limit',
+  'source_browser_access_denied',
+]);
+// Failures that concern a single product and must not suspend the store connection.
+const PRODUCT_CODES = new Set([
+  'source_browser_price_ambiguous',
+  'source_browser_identity_unknown',
+  'stock_confirmation_required',
+  'invalid_price',
+  'product_marketplace_mismatch',
+]);
+// A page that did not open or render in time: the read is lost, not the account.
+const TRANSIENT_CODES = new Set(['page_timeout', 'product_read_failed']);
+// Affiliate generator failures: one is a product problem, several in a row mean the account.
+const AFFILIATE_CODES = new Set(['affiliate_tool_missing', 'affiliate_link_timeout']);
+const AFFILIATE_STREAK_LIMIT = 3;
+// Refresh failures preflight reads again (up to REFRESH_FAILURE_LIMIT in a row).
+const RETRY_CODES = new Set([...TRANSIENT_CODES, ...AFFILIATE_CODES]);
+const REFRESH_FAILURE_LIMIT = 3;
+const cleanSteps = (steps) =>
+  Array.isArray(steps)
+    ? steps.slice(0, 12).map((step) => ({
+        name: String(step?.name || '').slice(0, 40),
+        ok: step?.ok === true,
+        ms: Number.isFinite(step?.ms) ? Math.max(0, Math.round(step.ms)) : 0,
+        ...(step?.detail ? { detail: String(step.detail).slice(0, 200) } : {}),
+        ...(step?.code ? { code: String(step.code).slice(0, 60) } : {}),
+      }))
+    : [];
 export const STORES = { mercadolivre: 'Mercado Livre', amazon: 'Amazon', shopee: 'Shopee' };
 const hash = (v) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const parse = (v) => JSON.parse(v || '[]');
@@ -616,6 +651,8 @@ export class Platform {
     requireValue(result && typeof result === 'object');
     const receiptHash = hash(result);
     if (job.state === 'cancelled') return;
+    // The lease expired and the read was already given up: drop the late result quietly.
+    if (job.state === 'failed' && job.result == null) return;
     if (['done', 'failed'].includes(job.state)) {
       requireValue(JSON.parse(job.result || '{}').receiptHash === receiptHash);
       return;
@@ -623,36 +660,70 @@ export class Platform {
     requireValue(job.state === 'running' && Date.parse(job.leased_until) >= this.now());
     this.store.setSetting(`lease_expiries_${job.marketplace}`, '0');
     if (result.error) {
-      const reason = String(result.error).slice(0, 300);
-      this.store
-        .prepare("UPDATE browser_jobs SET state='failed',error=?,result=? WHERE id=?")
-        .run(reason, JSON.stringify({ receiptHash }), id);
-      this.recordRead(job, {
-        decision: 'failed',
-        reason,
-        diagnostics: result.code ? { code: String(result.code).slice(0, 100) } : {},
-      });
-      const productOnly =
-        ['product', 'refresh'].includes(job.kind) &&
-        [
-          'source_browser_price_ambiguous',
-          'source_browser_identity_unknown',
-          'stock_confirmation_required',
-          'invalid_price',
-          'product_marketplace_mismatch',
-        ].includes(result.code);
-      if (!(job.kind === 'search' && result.code === 'search_read_failed') && !productOnly)
-        this.suspendStore(job.marketplace, reason);
-      if (productOnly && job.kind === 'refresh') {
-        this.store.blockDelivery(job.delivery_id, reason);
+      this.failJob(job, result, receiptHash);
+      return;
+    }
+    this.finishJob(job, result, receiptHash);
+  }
+  // Records a failed read and decides its reach: the product, or the whole store account.
+  failJob(job, result, receiptHash) {
+    const reason = String(result.error).slice(0, 300);
+    const code = typeof result.code === 'string' ? result.code.slice(0, 100) : '';
+    const steps = cleanSteps(result.steps);
+    this.store
+      .prepare("UPDATE browser_jobs SET state='failed',error=?,result=? WHERE id=?")
+      .run(reason, JSON.stringify({ receiptHash, code, steps }), job.id);
+    this.recordRead(job, {
+      decision: 'failed',
+      reason,
+      diagnostics: { ...(code ? { code } : {}), ...(steps.length ? { steps } : {}) },
+    });
+    if (job.kind === 'search' && code === 'search_read_failed') return;
+    const productJob = ['product', 'refresh'].includes(job.kind);
+    if (AFFILIATE_CODES.has(code) && job.kind !== 'validate') {
+      const key = `affiliate_failures_${job.marketplace}`;
+      const streak = Number(this.store.setting(key, '0')) + 1;
+      if (streak >= AFFILIATE_STREAK_LIMIT) {
+        this.store.setSetting(key, '0');
+        this.suspendStore(
+          job.marketplace,
+          `O gerador de links de afiliado falhou em ${streak} produtos seguidos. Confira se a conta de afiliado está conectada no navegador.`,
+        );
+        return;
+      }
+      this.store.setSetting(key, String(streak));
+    } else if (
+      job.kind === 'validate' ||
+      ACCOUNT_CODES.has(code) ||
+      !(productJob
+        ? PRODUCT_CODES.has(code) || TRANSIENT_CODES.has(code)
+        : TRANSIENT_CODES.has(code))
+    ) {
+      // A test the user asked for, an account problem or an unknown failure: the store waits.
+      this.suspendStore(job.marketplace, reason);
+      return;
+    }
+    if (job.kind !== 'refresh' || !job.delivery_id) return;
+    // Transient failures are read again by preflight; a product problem, or the same delivery
+    // failing several refreshes in a row, blocks only that delivery.
+    const failures = this.store
+      .prepare(
+        "SELECT count(*) AS n FROM browser_jobs WHERE kind='refresh' AND delivery_id=? AND state='failed' AND id > COALESCE((SELECT max(id) FROM browser_jobs WHERE kind='refresh' AND delivery_id=? AND state='done'),0)",
+      )
+      .get(job.delivery_id, job.delivery_id).n;
+    const productOnly = PRODUCT_CODES.has(code);
+    if (productOnly || failures >= REFRESH_FAILURE_LIMIT) {
+      this.store.blockDelivery(job.delivery_id, reason);
+      if (productOnly)
         this.store
           .prepare(
             "UPDATE platform_observations SET stock_status='unknown' WHERE (marketplace,product_key,variant) IN (SELECT o.marketplace,o.product_key,o.variant FROM offers o JOIN deliveries d ON d.offer_id=o.id WHERE d.id=?)",
           )
           .run(job.delivery_id);
-      }
-      return;
     }
+  }
+  finishJob(job, result, receiptHash) {
+    const id = job.id;
     this.store.transaction(() => {
       if (job.kind === 'search') {
         requireValue(Array.isArray(result.urls) && result.urls.length <= 20);
@@ -687,6 +758,7 @@ export class Platform {
           ok: true,
           completedAt: new Date(this.now()).toISOString(),
           receiptHash,
+          steps: cleanSteps(result.steps),
         }),
         id,
       );
@@ -696,6 +768,7 @@ export class Platform {
     const o = result.observation,
       requested = JSON.parse(job.payload).productUrl;
     requireValue(o && o.affiliateObserved === true && typeof o.observedAt === 'string');
+    this.store.setSetting(`affiliate_failures_${job.marketplace}`, '0');
     const age = this.now() - Date.parse(o.observedAt);
     requireValue(
       Number.isFinite(age) &&
@@ -997,6 +1070,7 @@ export class Platform {
       const recovered =
         refresh?.state === 'failed' &&
         (refresh.error === LEASE_EXPIRED ||
+          RETRY_CODES.has(JSON.parse(refresh.result || '{}').code) ||
           Date.parse(connection.validated_at) > Date.parse(refresh.created_at));
       if (
         !refresh ||
