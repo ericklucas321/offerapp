@@ -4,7 +4,7 @@ Aplicativo local para pesquisar ofertas e enviar aos grupos do WhatsApp. Usa Nod
 
 ## Iniciar
 
-Execute `INSTALAR.bat` na primeira instalação e `INICIAR.bat` para abrir o aplicativo. O endereço padrão é http://127.0.0.1:3210/. `PORT` e `DATA_DIR` podem ser definidos no `.env`. Use somente uma instância por banco.
+Execute `INSTALAR.bat` na primeira instalação. Depois, abra o aplicativo com `ABRIR.bat`: ele inicia o servidor sem janela, abre o navegador e, na primeira vez, cria o atalho **Offer** na área de trabalho. Use `INICIAR.bat` quando quiser ver as mensagens do servidor. O endereço padrão é http://127.0.0.1:3210/. `PORT` e `DATA_DIR` podem ser definidos no `.env`. Use somente uma instância por banco.
 
 ## Configurar e usar
 
