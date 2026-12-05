@@ -659,11 +659,12 @@ export class Platform {
         const topic = this.topics().find((t) => t.id === job.topic_id);
         if (topic?.enabled)
           for (const productUrl of new Set(result.urls)) {
-            requireValue(
-              detectMarketplace(productUrl) === job.marketplace &&
-                extractProductKey(job.marketplace, productUrl),
-              'invalid_url',
-            );
+            // One unrecognised link must not discard the search or suspend the store.
+            if (
+              detectMarketplace(productUrl) !== job.marketplace ||
+              !extractProductKey(job.marketplace, productUrl)
+            )
+              continue;
             const exists = this.store
               .prepare(
                 "SELECT 1 FROM browser_jobs WHERE marketplace=? AND payload=? AND topic_id=? AND state IN ('pending','running')",

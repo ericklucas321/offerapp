@@ -44,7 +44,7 @@ export function listingId(raw) {
     const selected =
       u.searchParams.get('wid') ||
       fragment.get('wid') ||
-      u.searchParams.get('pdp_filters')?.match(/(?:^|\|)item_id:(MLB\d+)(?:\||$)/)?.[1];
+      u.searchParams.get('pdp_filters')?.match(/(?:^|\|)item_id:(MLB\d+)(?:\||$)/i)?.[1];
     if (/^MLB\d+$/.test(selected || '')) return selected;
     if (u.pathname.includes('/p/')) return null;
     return (

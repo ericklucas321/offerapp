@@ -183,6 +183,32 @@ test('falha transitória de busca mantém a loja e as outras pesquisas habilitad
   assert.equal(platform.claimJob().payload.keyword, 'mesa');
 });
 
+test('link irreconhecível no resultado da busca é ignorado sem descartar os outros nem suspender a loja', (t) => {
+  const { platform, store } = fixture(t);
+  platform.saveTopic({
+    id: 1,
+    name: 'Casa',
+    keywords: ['cafeteira'],
+    stores: ['mercadolivre'],
+    groupIds: ['123@g.us'],
+    maxCents: 30000,
+  });
+  platform.tick();
+  const job = platform.claimJob();
+  platform.completeJob(job.id, {
+    urls: ['https://www.mercadolivre.com.br/ajuda', 'https://www.amazon.com.br/dp/B000000000', url],
+  });
+  assert.equal(
+    platform.status().connections.find((c) => c.marketplace === 'mercadolivre').state,
+    'ready',
+  );
+  const products = store.db
+    .prepare("SELECT payload FROM browser_jobs WHERE kind='product'")
+    .all()
+    .map((r) => JSON.parse(r.payload).productUrl);
+  assert.deepEqual(products, [url]);
+});
+
 test('preço ambíguo em um produto não suspende as outras leituras da loja', (t) => {
   const { platform } = fixture(t);
   platform.addJob('mercadolivre', 'product', { productUrl: url });
