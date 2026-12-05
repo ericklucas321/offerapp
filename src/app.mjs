@@ -57,3 +57,9 @@ function stop() {
   setTimeout(() => process.exit(0), 5000).unref();
 }
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, stop);
+// O Windows não entrega SIGTERM a processos sem console: o Offer.exe pede o encerramento fechando a entrada.
+if (process.env.OFFER_STOP_ON_STDIN_CLOSE === '1') {
+  process.stdin.on('end', stop);
+  process.stdin.on('error', stop);
+  process.stdin.resume();
+}
