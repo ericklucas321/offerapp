@@ -11,13 +11,14 @@ const out = path.join(root, 'dist', 'Offer');
 const app = path.join(out, 'app');
 const launcher = path.join(root, 'launcher');
 const run = (cmd, args, opts = {}) => execFileSync(cmd, args, { stdio: 'inherit', ...opts });
+const windows = process.platform === 'win32';
 
 fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(path.join(app, 'runtime'), { recursive: true });
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'offer-desktop-'));
 const iconPng = path.join(tmp, 'icon.png');
-run('go', ['run', '.', iconPng], { cwd: launcher });
+run('go', ['run', '-tags', 'iconpng', '.', iconPng], { cwd: launcher });
 run(
   'go',
   [
@@ -47,8 +48,9 @@ for (const f of fs.readdirSync(launcher))
 for (const name of ['src', 'public', 'package.json', 'package-lock.json'])
   fs.cpSync(path.join(root, name), path.join(app, name), { recursive: true });
 fs.copyFileSync(path.join(root, '.env.example'), path.join(app, '.env'));
+// No Windows, npm é um .cmd e o Node só o executa por um shell.
 run(
-  'npm',
+  windows ? 'npm.cmd' : 'npm',
   [
     'ci',
     '--omit=dev',
@@ -59,7 +61,7 @@ run(
     '--no-audit',
     '--no-fund',
   ],
-  { cwd: app },
+  { cwd: app, shell: windows },
 );
 fs.rmSync(path.join(app, 'package-lock.json'));
 
@@ -73,7 +75,19 @@ const zipPath = path.join(tmp, file);
 run('curl', ['-fsSL', '-o', zipPath, base + file]);
 if (crypto.createHash('sha256').update(fs.readFileSync(zipPath)).digest('hex') !== hash)
   throw new Error('node_download_checksum_mismatch');
-run('unzip', ['-q', '-j', zipPath, '*/node.exe', '-d', path.join(app, 'runtime')]);
+if (windows) {
+  // O tar do Windows 10+ (bsdtar) lê ZIP; o tar do Git Bash, que pode vir antes no PATH, não.
+  run(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe'), [
+    '-xf',
+    zipPath,
+    '-C',
+    tmp,
+  ]);
+  fs.copyFileSync(
+    path.join(tmp, file.replace(/\.zip$/, ''), 'node.exe'),
+    path.join(app, 'runtime', 'node.exe'),
+  );
+} else run('unzip', ['-q', '-j', zipPath, '*/node.exe', '-d', path.join(app, 'runtime')]);
 fs.rmSync(tmp, { recursive: true, force: true });
 
 console.log(`Pasta pronta em ${out} (Node ${file.split('-')[1]}).`);

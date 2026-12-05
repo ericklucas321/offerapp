@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build iconpng
 
 package main
 
@@ -8,7 +8,7 @@ import (
 	"os"
 )
 
-// Fora do Windows, gera o ícone do executável: go run . caminho.png
+// Gera o ícone do executável em qualquer sistema: go run -tags iconpng . caminho.png
 func main() {
 	f, err := os.Create(os.Args[1])
 	if err != nil {
