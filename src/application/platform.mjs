@@ -50,6 +50,21 @@ const AFFILIATE_STREAK_LIMIT = 3;
 const RETRY_CODES = new Set([...TRANSIENT_CODES, ...AFFILIATE_CODES]);
 const REFRESH_FAILURE_LIMIT = 3;
 const DEFAULT_PROBE_KEYWORD = 'fone de ouvido bluetooth';
+// A Mercado Livre catalog link (/p/MLB…) without wid names a product, not a listing: the
+// extension reads the listing the page sells and returns the same catalog link with its wid.
+function catalogListingOf(marketplace, requested, observed) {
+  if (marketplace !== 'mercadolivre') return null;
+  try {
+    const a = new URL(requested),
+      b = new URL(observed);
+    const catalog = (u) => u.pathname.match(/\/p\/(MLB\d+)/i)?.[1]?.toUpperCase();
+    const wid = (u) => u.searchParams.get('wid') || new URLSearchParams(u.hash.slice(1)).get('wid');
+    if (!catalog(a) || wid(a) || catalog(a) !== catalog(b)) return null;
+    return /^MLB\d+$/i.test(wid(b) || '') ? wid(b).toUpperCase() : null;
+  } catch {
+    return null;
+  }
+}
 const cleanSteps = (steps) =>
   Array.isArray(steps)
     ? steps.slice(0, 12).map((step) => ({
@@ -850,7 +865,8 @@ export class Platform {
     requireValue(
       Number.isSafeInteger(o.priceCents) &&
         o.priceCents > 0 &&
-        normalized.productKey === extractProductKey(job.marketplace, requested),
+        (normalized.productKey === extractProductKey(job.marketplace, requested) ||
+          catalogListingOf(job.marketplace, requested, o.productUrl) === normalized.productKey),
       'product_marketplace_mismatch',
     );
     requireValue(typeof o.priceCondition === 'string' && o.priceCondition.length <= 1000);

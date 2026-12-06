@@ -58,9 +58,8 @@ export function listingId(raw) {
     return null;
   }
 }
-export function cleanProductUrl(raw) {
+export function cleanProductUrl(raw, id = listingId(raw)) {
   const u = marketUrl(raw);
-  const id = listingId(raw);
   if (!id) throw new CaptureError('source_browser_identity_unknown');
   const fragment = new URLSearchParams(u.hash.slice(1));
   const wid =
@@ -341,11 +340,23 @@ export function extractMarketDocument() {
   };
 }
 
+function catalogListing(doc) {
+  if (/^MLB\d+$/.test(doc.selectedSellerId || '')) return doc.selectedSellerId;
+  const ids = new Set(
+    [doc.publicListingId, ...(doc.identityIds || [])].filter((x) => /^MLB\d+$/.test(x || '')),
+  );
+  return ids.size === 1 ? [...ids][0] : null;
+}
+
 export function snapshotFromDocument(doc, requestedUrl, now = Date.now()) {
   if (doc.loginAttemptLimit) throw new CaptureError('source_browser_login_attempt_limit');
   if (doc.challenge) throw new CaptureError('source_browser_challenge');
   if (doc.login) throw new CaptureError('source_browser_login_required');
-  const id = listingId(requestedUrl);
+  // A catalog link (/p/MLB…) without wid names a product, not a listing. The listing is then
+  // the one the page sells in its buy box, and only when the page names exactly one.
+  const id =
+    listingId(requestedUrl) ||
+    (marketUrl(requestedUrl).pathname.includes('/p/') ? catalogListing(doc) : null);
   if (!id) throw new CaptureError('source_browser_identity_unknown');
   if (doc.selectedSellerId && doc.selectedSellerId !== id)
     throw new CaptureError('source_browser_identity_unknown');
@@ -389,7 +400,7 @@ export function snapshotFromDocument(doc, requestedUrl, now = Date.now()) {
     productKey: id,
     variant,
     title: doc.title,
-    productUrl: cleanProductUrl(requestedUrl),
+    productUrl: cleanProductUrl(requestedUrl, id),
     imageUrl: /^https:\/\//.test(doc.image) ? doc.image : '',
     priceCents: price,
     oldPriceCents: null,
@@ -403,7 +414,7 @@ export function snapshotFromDocument(doc, requestedUrl, now = Date.now()) {
     source: 'mercadolivre_web',
     priceCondition: condition,
     evidence: {
-      url: cleanProductUrl(requestedUrl),
+      url: cleanProductUrl(requestedUrl, id),
       identityVerified: true,
       stockTextObserved: doc.stock,
       stockSignals: doc.stockSignals || [],

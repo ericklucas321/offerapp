@@ -8,7 +8,7 @@ Execute `INSTALAR.bat` na primeira instalação. Depois, abra o aplicativo com `
 
 ## Configurar e usar
 
-1. Em **Configurações → Conexões**, conecte o WhatsApp e a extensão do navegador. A extensão atual é a **0.4.2**: extraia o download, carregue a pasta em `chrome://extensions` ou `edge://extensions` e clique **Conectar extensão** no painel. Depois de atualizar os arquivos, recarregue a extensão.
+1. Em **Configurações → Conexões**, conecte o WhatsApp e a extensão do navegador. A extensão atual é a **0.4.3**: extraia o download, carregue a pasta em `chrome://extensions` ou `edge://extensions` e clique **Conectar extensão** no painel. Depois de atualizar os arquivos, recarregue a extensão.
 2. Valide cada loja com um produto real, usando sua conta afiliada conectada no navegador. **Testar agora** faz o mesmo sem link: pesquisa um produto, lê preço, estoque e link afiliado e mostra cada etapa com o tempo gasto.
 3. Em **Grupos**, habilite os grupos que podem receber ofertas e defina horários e intervalo. Os horários usam Brasília. Início igual ao fim permite 24 horas.
 4. Em **Temas e preços**, defina palavras-chave, lojas, faixa de preço e grupos de destino.

@@ -103,6 +103,32 @@ test('conexões iniciam indisponíveis; ponte exige token e validação não cri
   assert.equal(store.listDeliveries().length, 0);
 });
 
+test('link de catálogo sem wid valida pelo anúncio que a página vende', (t) => {
+  const { store, platform, observation } = fixture(t);
+  store.prepare("UPDATE store_connections SET state='unconfigured'").run();
+  const catalog = 'https://www.mercadolivre.com.br/melatonina/p/MLB19764739#reco_item_pos=0';
+  const resolved = 'https://www.mercadolivre.com.br/melatonina/p/MLB19764739?wid=MLB123456789';
+  const id = platform.validateConnection('mercadolivre', catalog);
+  platform.claimJob();
+  platform.completeJob(id, { observation: observation(resolved) });
+  assert.equal(
+    platform.status().connections.find((c) => c.marketplace === 'mercadolivre').state,
+    'ready',
+  );
+  // Another catalog's listing is still refused.
+  const other = platform.validateConnection('mercadolivre', catalog);
+  platform.claimJob();
+  assert.throws(
+    () =>
+      platform.completeJob(other, {
+        observation: observation(
+          'https://www.mercadolivre.com.br/outro/p/MLB11111111?wid=MLB123456789',
+        ),
+      }),
+    /product_marketplace_mismatch/,
+  );
+});
+
 test('validação inconclusiva não habilita loja; falha suspende só a loja afetada', (t) => {
   const { platform, store, observation } = fixture(t);
   store.prepare("UPDATE store_connections SET state='unconfigured'").run();

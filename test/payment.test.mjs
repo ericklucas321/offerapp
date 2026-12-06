@@ -93,6 +93,27 @@ test('catálogo confirma identidade pelo número público do anúncio', () => {
     'MLB123456789',
   );
 });
+test('catálogo sem wid usa o anúncio único da página e devolve o link com wid', () => {
+  const catalog = 'https://www.mercadolivre.com.br/produto/p/MLB222222222#reco_item_pos=0';
+  const snapshot = snapshotFromDocument(
+    { ...doc([total('999', 'Pix')]), url: catalog, publicListingId: 'MLB123456789' },
+    catalog,
+  );
+  assert.equal(snapshot.productKey, 'MLB123456789');
+  assert.equal(new URL(snapshot.productUrl).searchParams.get('wid'), 'MLB123456789');
+  assert.throws(
+    () =>
+      snapshotFromDocument(
+        {
+          ...doc([total('999', 'Pix')]),
+          url: catalog,
+          identityIds: ['MLB123456789', 'MLB987654321'],
+        },
+        catalog,
+      ),
+    /identity_unknown/,
+  );
+});
 test('mensagem agendada carrega a condição de pagamento lida pelo navegador', (t) => {
   const { store, platform, product } = fixture(t);
   product({ priceCondition: 'Pix' });

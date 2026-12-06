@@ -1,4 +1,4 @@
-# Extensão Offer 0.4.2
+# Extensão Offer 0.4.3
 
 Extraia o ZIP e carregue a pasta em chrome://extensions ou edge://extensions, usando Modo do desenvolvedor → Carregar sem compactação. Para atualizar, substitua os arquivos na pasta instalada, recarregue a extensão e atualize o painel.
 
