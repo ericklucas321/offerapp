@@ -41,6 +41,7 @@ export function offerScore(offer) {
     oldPriceCents: offer.old_price_cents,
     hasCoupon: Boolean(offer.page_coupon || offer.coupon),
     imageUrl: offer.image_url,
+    lowestPrice: false,
   }).score;
 }
 

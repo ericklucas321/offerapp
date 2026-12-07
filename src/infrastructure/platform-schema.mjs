@@ -229,7 +229,7 @@ function groupFilters(db) {
     db.exec("ALTER TABLE offers ADD COLUMN niches TEXT NOT NULL DEFAULT '[]'");
   if (!has('offers', 'score')) db.exec('ALTER TABLE offers ADD COLUMN score INTEGER');
   if (!fresh.length) return;
-  const topics = db.prepare('SELECT * FROM topics WHERE enabled=1 ORDER BY id').all();
+  const topics = db.prepare('SELECT * FROM topics ORDER BY id').all();
   for (const group of db.prepare('SELECT id FROM destination_groups').all()) {
     const mine = topics.filter((t) => JSON.parse(t.group_ids).includes(group.id));
     if (!mine.length) continue;

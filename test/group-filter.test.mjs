@@ -206,3 +206,20 @@ test('motivo do grupo aparece na leitura e no status; grupo guarda e valida seus
   const offer = store.listOffers()[0];
   assert.match(platform.offerStatus(offer, platform.statusContext()).detail, /Desconto 9%/);
 });
+
+test('migração 9 também leva a faixa de temas desligados', () =>
+  withStore((store, reopen) => {
+    store.prepare("INSERT INTO destination_groups(id,name) VALUES('g1','G1')").run();
+    addTopic(store, {
+      keywords: ['a'],
+      min_cents: 5000,
+      max_cents: null,
+      stores: ['amazon'],
+      group_ids: ['g1'],
+    });
+    store.prepare('UPDATE topics SET enabled=0').run();
+    downgrade(store);
+    const g1 = reopen().prepare("SELECT * FROM destination_groups WHERE id='g1'").get();
+    assert.equal(g1.min_cents, 5000);
+    assert.deepEqual(JSON.parse(g1.stores), ['amazon']);
+  }));
