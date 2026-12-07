@@ -97,6 +97,22 @@ try {
     assert.equal(fixture.platform.sources().find((s) => s.id === added.id).enabled, true);
   });
 
+  await step('Monitor: adicionar produto com preço alvo e desligar', async () => {
+    await page.locator('[data-settings-tab="monitor"]').click();
+    await page
+      .locator('#monitorForm [name=productUrl]')
+      .fill('https://produto.mercadolivre.com.br/MLB-999000111-fone');
+    await page.locator('#monitorForm [name=targetPrice]').fill('50,00');
+    await page.getByRole('button', { name: 'Monitorar' }).click();
+    await waitToast('Produto no monitor');
+    assert.equal(fixture.platform.monitors()[0].targetCents, 5000);
+    await page.locator('article', { hasText: 'Último preço' }).waitFor();
+    await page.getByRole('button', { name: 'Desligar' }).click();
+    await page.waitForFunction(() => document.body.textContent.includes('Desligado'));
+    assert.equal(fixture.platform.monitors()[0].enabled, false);
+    assert.equal(fixture.store.prepare('SELECT count(*) n FROM price_monitors').get().n, 1);
+  });
+
   await step('Link + tema entra como leitura pendente enquanto pausado', async () => {
     await page.locator('[data-section="operation"]').click();
     await page.locator('#linkForm [name=productUrl]').fill(productUrl);

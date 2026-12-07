@@ -13,6 +13,7 @@ import { automaticDiscardReason, checkAutomaticDelivery } from '../domain/automa
 import { NICHES, NICHES_BY_ID, classifyNiches } from '../domain/niches.mjs';
 import { scoreOffer } from '../domain/offer-score.mjs';
 import { offerPriceCents } from '../domain/group-filter.mjs';
+import { money } from '../domain/messages.mjs';
 
 const LEASE_EXPIRED = 'Tempo de leitura esgotado; a leitura será repetida.';
 const VALIDATE_EXPIRED =
@@ -961,6 +962,31 @@ export class Platform {
         o.observedAt,
         o.priceCondition,
       );
+    this.store.recordPrice({
+      observedAt: o.observedAt,
+      marketplace: job.marketplace,
+      productKey: normalized.productKey,
+      variant: normalized.variant,
+      priceCents: o.priceCents,
+      priceCondition: o.priceCondition,
+    });
+    // A monitor read only becomes an offer when the price reached the target and the page
+    // shows the product available; the offer then meets the group filters like any other.
+    const monitor = requestedPayload.monitorId
+      ? this.store
+          .prepare('SELECT * FROM price_monitors WHERE id=?')
+          .get(Number(requestedPayload.monitorId))
+      : null;
+    let monitorReason = '';
+    if (requestedPayload.monitorId) {
+      if (monitor?.enabled && o.stockStatus === 'available' && o.priceCents > monitor.target_cents)
+        monitorReason = `Monitor: ${money(o.priceCents)} acima do alvo ${money(monitor.target_cents)}`;
+      else if (!monitor?.enabled) monitorReason = 'Monitor desligado';
+      if (monitor)
+        this.store
+          .prepare('UPDATE price_monitors SET last_price_cents=?,last_checked_at=? WHERE id=?')
+          .run(o.priceCents, new Date(this.now()).toISOString(), monitor.id);
+    }
     const topic = this.topics().find((t) => t.id === job.topic_id);
     const sourceNiches = [
       this.store
@@ -1097,7 +1123,8 @@ export class Platform {
       o.stockStatus === 'available' &&
       // Automatic tests and "Testar agora" check the store; they must not add offers.
       !requestedPayload.diagnostic &&
-      !requestedPayload.probe
+      !requestedPayload.probe &&
+      !monitorReason
     ) {
       if (
         !offer ||
@@ -1145,6 +1172,7 @@ export class Platform {
       if (job.kind === 'validate')
         return { decision: 'validate', reason: 'Teste de conexão concluído' };
       if (!inStock) return { decision: 'discarded', reason: stockReason };
+      if (monitorReason) return { decision: 'discarded', reason: monitorReason };
       // The offer is kept for the groups' filters; it counts as discarded when no group takes it now.
       const rejection = offer
         ? this.groupRejections(
@@ -1203,7 +1231,7 @@ export class Platform {
       oldPriceCents: offer.old_price_cents,
       hasCoupon: Boolean(offer.page_coupon || offer.coupon),
       imageUrl: offer.image_url,
-      lowestPrice: false,
+      lowestPrice: this.store.isLowestPrice(offer),
     });
     this.store
       .prepare('UPDATE offers SET niches=?,score=? WHERE id=?')
@@ -1277,6 +1305,7 @@ export class Platform {
   }
   tick(force = false) {
     if (!this.store.operationActive()) return;
+    this.queueMonitors();
     if (!force && Date.parse(this.store.setting('next_search_at', '1970-01-01')) > this.now())
       return;
     if (
@@ -1284,7 +1313,7 @@ export class Platform {
         .prepare(
           // Only reads the browser can still take count: a job of a suspended store must not
           // stop the searches of every other store.
-          "SELECT 1 FROM browser_jobs j JOIN store_connections c ON c.marketplace=j.marketplace WHERE j.state IN ('pending','running') AND j.kind IN ('search','product') AND c.state='ready'",
+          "SELECT 1 FROM browser_jobs j JOIN store_connections c ON c.marketplace=j.marketplace WHERE j.state IN ('pending','running') AND j.kind IN ('search','product') AND json_extract(j.payload,'$.monitorId') IS NULL AND c.state='ready'",
         )
         .get()
     )
@@ -1324,6 +1353,90 @@ export class Platform {
     }
     this.store.setSetting('last_search_at', new Date(this.now()).toISOString());
     this.store.setSetting('next_search_at', new Date(this.now() + 1800000).toISOString());
+  }
+  // Price monitors. Each watched product is read again once every 6 hours.
+  monitors() {
+    return this.store
+      .prepare('SELECT * FROM price_monitors ORDER BY id')
+      .all()
+      .map((m) => ({
+        id: m.id,
+        marketplace: m.marketplace,
+        productUrl: m.product_url,
+        productKey: m.product_key,
+        targetCents: m.target_cents,
+        enabled: Boolean(m.enabled),
+        lastPriceCents: m.last_price_cents,
+        lastCheckedAt: m.last_checked_at,
+        createdAt: m.created_at,
+        lowestPriceCents: this.store
+          .prepare(
+            'SELECT MIN(price_cents) AS lowest FROM price_history WHERE marketplace=? AND product_key=?',
+          )
+          .get(m.marketplace, m.product_key).lowest,
+      }));
+  }
+  addMonitor({ productUrl, targetCents }) {
+    requireValue(typeof productUrl === 'string' && productUrl.length <= 2048, 'invalid_url');
+    const marketplace = detectMarketplace(productUrl);
+    const productKey = marketplace && extractProductKey(marketplace, productUrl);
+    requireValue(productKey && Object.hasOwn(STORES, marketplace), 'invalid_url');
+    requireValue(Number.isSafeInteger(targetCents) && targetCents > 0, 'invalid_target');
+    requireValue(
+      !this.store
+        .prepare('SELECT 1 FROM price_monitors WHERE marketplace=? AND product_key=?')
+        .get(marketplace, productKey),
+      'monitor_exists',
+    );
+    const r = this.store
+      .prepare(
+        'INSERT INTO price_monitors(marketplace,product_url,product_key,target_cents,created_at) VALUES(?,?,?,?,?)',
+      )
+      .run(marketplace, productUrl, productKey, targetCents, new Date(this.now()).toISOString());
+    return this.monitors().find((m) => m.id === Number(r.lastInsertRowid));
+  }
+  // Turning a monitor off keeps its row and history.
+  disableMonitor(id) {
+    const r = this.store.prepare('UPDATE price_monitors SET enabled=0 WHERE id=?').run(Number(id));
+    requireValue(r.changes === 1, 'monitor_not_found');
+    return this.monitors().find((m) => m.id === Number(id));
+  }
+  // Enabled monitors not checked (nor queued) in the last 6 hours become product reads, at most
+  // 12 per cycle; the extension takes them at its normal pace.
+  queueMonitors() {
+    const cutoff = new Date(this.now() - 6 * 3600000).toISOString();
+    const due = this.store
+      .prepare(
+        'SELECT * FROM price_monitors WHERE enabled=1 AND (last_checked_at IS NULL OR last_checked_at<=?) ORDER BY last_checked_at IS NOT NULL, last_checked_at, id',
+      )
+      .all(cutoff);
+    let created = 0;
+    for (const m of due) {
+      if (created >= 12) break;
+      if (!this.connectionReady(m.marketplace)) continue;
+      // A read queued or tried in the last 6 hours (done or failed) is not repeated, and a
+      // product with a pending read is never queued twice.
+      const recent = this.store
+        .prepare(
+          "SELECT 1 FROM browser_jobs WHERE marketplace=? AND kind='product' AND json_extract(payload,'$.monitorId')=? AND created_at>? LIMIT 1",
+        )
+        .get(m.marketplace, m.id, cutoff);
+      if (recent || this.productJobPending(m.marketplace, m.product_key)) continue;
+      this.addJob(m.marketplace, 'product', { productUrl: m.product_url, monitorId: m.id });
+      created++;
+    }
+    return created;
+  }
+  productJobPending(marketplace, key) {
+    return this.store
+      .prepare(
+        "SELECT payload FROM browser_jobs WHERE marketplace=? AND kind='product' AND state IN ('pending','running')",
+      )
+      .all(marketplace)
+      .some((j) => {
+        const u = JSON.parse(j.payload).productUrl;
+        return typeof u === 'string' && extractProductKey(marketplace, u) === key;
+      });
   }
   // Offer sources (Telegram channels, Promobit categories). Third-party sources are born off.
   sources() {
@@ -1414,15 +1527,7 @@ export class Platform {
       const marketplace = productUrl && detectMarketplace(productUrl);
       const key = marketplace && extractProductKey(marketplace, productUrl);
       if (!key || !this.connectionReady(marketplace)) continue;
-      const pending = this.store
-        .prepare(
-          "SELECT payload FROM browser_jobs WHERE marketplace=? AND kind='product' AND state IN ('pending','running')",
-        )
-        .all(marketplace)
-        .some((j) => {
-          const u = JSON.parse(j.payload).productUrl;
-          return typeof u === 'string' && extractProductKey(marketplace, u) === key;
-        });
+      const pending = this.productJobPending(marketplace, key);
       const recent = this.store
         .prepare(
           'SELECT observed_at FROM platform_observations WHERE marketplace=? AND product_key=?',

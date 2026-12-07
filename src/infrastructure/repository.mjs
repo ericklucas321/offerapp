@@ -329,6 +329,31 @@ export class Store {
       JSON.stringify(r.diagnostics || {}).slice(0, 4000),
     );
   }
+  // Every observation of a product price; history only feeds the "Menor preço" mark and the monitor.
+  recordPrice({
+    observedAt,
+    marketplace,
+    productKey,
+    variant = '',
+    priceCents,
+    priceCondition = '',
+  }) {
+    this.prepare(
+      "INSERT INTO price_history(observed_at,marketplace,product_key,variant,price_cents,source,price_condition) VALUES(?,?,?,?,?,'browser',?)",
+    ).run(observedAt, marketplace, productKey, variant, priceCents, priceCondition);
+  }
+  lowestPrice(marketplace, productKey, variant = '') {
+    const row = this.prepare(
+      'SELECT MIN(price_cents) AS lowest, COUNT(*) AS count FROM price_history WHERE marketplace=? AND product_key=? AND variant=?',
+    ).get(marketplace, productKey, variant);
+    return { lowest: row.lowest ?? null, count: Number(row.count) };
+  }
+  // True when the offer's current price (the unconditional one) matches the lowest seen, with
+  // at least two observations to compare.
+  isLowestPrice(offer) {
+    const { lowest, count } = this.lowestPrice(offer.marketplace, offer.product_key, offer.variant);
+    return count >= 2 && offer.price_cents <= lowest;
+  }
   evidenceFor(offer) {
     if (offer?.source !== 'browser') return undefined;
     return this.prepare(

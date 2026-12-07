@@ -332,3 +332,31 @@ test('fontes: lista, adiciona canal do Telegram desligado, liga e desliga; entra
   assert.equal((await post('/api/sources/9999', { enabled: true })).status, 400);
   assert.equal((await post(`/api/sources/${source.id}`, { enabled: 'sim' })).status, 400);
 });
+
+test('monitor: adiciona produto com preço alvo, lista e desliga sem apagar; entradas inválidas dão 400', async (t) => {
+  const { base, post, store } = await fixture(t);
+  const productUrl = 'https://produto.mercadolivre.com.br/MLB-999000111-fone';
+  let r = await post('/api/monitors', { productUrl, targetCents: 5000 });
+  assert.equal(r.status, 200);
+  const { monitor } = await r.json();
+  assert.equal(monitor.enabled, true);
+  assert.equal(monitor.targetCents, 5000);
+  for (const data of [
+    { productUrl: 'https://exemplo.com/x', targetCents: 5000 },
+    { productUrl, targetCents: 0 },
+    { productUrl, targetCents: 'barato' },
+    { productUrl, targetCents: 5000 },
+  ]) {
+    r = await post('/api/monitors', data);
+    assert.equal(r.status, 400, JSON.stringify(data));
+    assert.ok((await r.json()).message);
+  }
+  r = await fetch(base + '/api/monitors');
+  assert.equal((await r.json()).monitors.length, 1);
+  r = await fetch(`${base}/api/monitors/${monitor.id}`, { method: 'DELETE' });
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).monitor.enabled, false);
+  assert.equal(store.prepare('SELECT enabled FROM price_monitors').get().enabled, 0);
+  r = await fetch(`${base}/api/monitors/9999`, { method: 'DELETE' });
+  assert.equal(r.status, 400);
+});

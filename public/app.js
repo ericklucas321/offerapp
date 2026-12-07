@@ -68,9 +68,9 @@ function toast(message, bad = false) {
   $('toast').hidden = false;
   if (!bad) toastTimer = setTimeout(() => ($('toast').hidden = true), 6500);
 }
-async function api(path, data) {
+async function api(path, data, method = data === undefined ? 'GET' : 'POST') {
   const response = await fetch(path, {
-    method: data === undefined ? 'GET' : 'POST',
+    method,
     headers: { 'content-type': 'application/json' },
     signal: AbortSignal.timeout(12000),
     ...(data === undefined ? {} : { body: JSON.stringify(data) }),
@@ -708,6 +708,53 @@ function renderSettings() {
     );
   }
   if (settingsTab === 'sources') renderSources(target);
+  if (settingsTab === 'monitor') renderMonitor(target);
+}
+async function renderMonitor(target) {
+  target.innerHTML = '<p class="muted">Carregando monitor…</p>';
+  let monitors;
+  try {
+    monitors = (await api('/api/monitors')).monitors;
+  } catch (e) {
+    if (settingsTab === 'monitor')
+      target.innerHTML = `<p class="inline-error">${esc(e.message)}</p>`;
+    return;
+  }
+  if (settingsTab !== 'monitor') return;
+  target.innerHTML = `<div class="settings-grid"><article class="settings-card"><h2>Monitorar um produto</h2><p>O Offer confere o produto na página da loja a cada 6 horas. Quando o preço chega ao alvo e o produto está disponível, ele vira oferta e passa pelos filtros dos grupos.</p><form id="monitorForm"><label>Link do produto<input name="productUrl" type="url" required maxlength="2048" placeholder="https://..."></label><label>Preço alvo (R$)<input name="targetPrice" required inputmode="decimal" placeholder="50,00"></label><div class="form-actions"><button type="submit">Monitorar</button></div></form></article><div>${
+    monitors.length
+      ? monitors
+          .map(
+            (m) =>
+              `<article class="settings-card"><div class="card-heading"><h3>${esc(names[m.marketplace] || m.marketplace)} · ${esc(m.productKey)}</h3><span class="badge ${m.enabled ? '' : 'neutral'}">${m.enabled ? 'Ligado' : 'Desligado'}</span></div><p class="muted"><a href="${safeUrl(m.productUrl) || '#'}" target="_blank" rel="noopener">${esc(m.productUrl)}</a></p><small>Preço alvo: ${money(m.targetCents)}</small><small>Último preço: ${m.lastPriceCents == null ? '—' : money(m.lastPriceCents)}</small><small>Menor preço visto: ${m.lowestPriceCents == null ? '—' : money(m.lowestPriceCents)}</small><small>Última checagem: ${m.lastCheckedAt ? esc(date(m.lastCheckedAt)) : 'ainda não checado'}</small>${m.enabled ? `<div class="form-actions"><button class="secondary small" data-monitor-off="${m.id}">Desligar</button></div>` : ''}</article>`,
+          )
+          .join('')
+      : empty(
+          'Nenhum produto monitorado.',
+          'Cole o link de um produto e o preço que você quer pagar.',
+        )
+  }</div></div>`;
+  target.querySelectorAll('[data-monitor-off]').forEach(
+    (b) =>
+      (b.onclick = () =>
+        act(b, async () => {
+          await api(`/api/monitors/${b.dataset.monitorOff}`, undefined, 'DELETE');
+          await renderMonitor(target);
+        })),
+  );
+  const form = $('monitorForm');
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const reais = Number(form.elements.targetPrice.value.replace(/\./g, '').replace(',', '.'));
+    act(e.submitter, async () => {
+      await api('/api/monitors', {
+        productUrl: form.elements.productUrl.value.trim(),
+        targetCents: Number.isFinite(reais) ? Math.round(reais * 100) : 0,
+      });
+      await renderMonitor(target);
+      toast('Produto no monitor.');
+    });
+  };
 }
 async function renderSources(target) {
   target.innerHTML = '<p class="muted">Carregando fontes…</p>';

@@ -263,6 +263,17 @@ function offerSources(db) {
     for (const source of niche.sources ?? []) insert.run(source.url, source.label, niche.id);
 }
 
+// Price monitors: products the user wants watched until the price reaches a target.
+function priceMonitors(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS price_monitors (
+      id INTEGER PRIMARY KEY, marketplace TEXT NOT NULL, product_url TEXT NOT NULL,
+      product_key TEXT NOT NULL, target_cents INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+      last_price_cents INTEGER, last_checked_at TEXT, created_at TEXT NOT NULL
+    ) STRICT;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_price_monitors_product ON price_monitors(marketplace,product_key);`);
+}
+
 // Ordered migrations after the base schema. Each runs once, in its own transaction, and is
 // recorded in schema_migrations. Add new ones at the end.
 const MIGRATIONS = [
@@ -274,6 +285,7 @@ const MIGRATIONS = [
   { version: 8, up: pageCouponColumn },
   { version: 9, up: groupFilters },
   { version: 10, up: offerSources },
+  { version: 11, up: priceMonitors },
 ];
 // The store copies the database before applying anything newer than what it holds.
 export const SCHEMA_VERSION = MIGRATIONS.at(-1).version;

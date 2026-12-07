@@ -19,6 +19,9 @@ const messages = {
   invalid_source_niche: 'Escolha um nicho da lista.',
   source_exists: 'Esta fonte já está cadastrada.',
   source_not_found: 'Fonte não encontrada.',
+  invalid_target: 'Informe o preço alvo em reais, maior que zero.',
+  monitor_exists: 'Este produto já está no monitor.',
+  monitor_not_found: 'Produto do monitor não encontrado.',
   invalid_request: 'Confira os campos e tente novamente.',
 };
 function reply(res, status, data) {
@@ -174,6 +177,8 @@ export function createServer({ store, publisher, root, platform }) {
         }
         if (route === '/api/sources')
           return reply(res, 200, { ok: true, sources: platform.sources() });
+        if (route === '/api/monitors')
+          return reply(res, 200, { ok: true, monitors: platform.monitors() });
         if (route === '/api/whatsapp/groups')
           return reply(res, 200, { ok: true, groups: await publisher.groups() });
       }
@@ -198,6 +203,8 @@ export function createServer({ store, publisher, root, platform }) {
             ok: true,
             source: platform.setSourceEnabled(source[1], data.enabled),
           });
+        if (route === '/api/monitors')
+          return reply(res, 200, { ok: true, monitor: platform.addMonitor(data) });
         if (route === '/api/links')
           return reply(res, 202, { ok: true, jobId: platform.addLink(data) });
         if (route === '/api/platform/groups')
@@ -232,6 +239,9 @@ export function createServer({ store, publisher, root, platform }) {
         if (route === '/api/whatsapp/connect')
           return reply(res, 200, { ok: true, ...(await publisher.connect()) });
       }
+      const monitor = route.match(/^\/api\/monitors\/(\d+)$/);
+      if (req.method === 'DELETE' && monitor)
+        return reply(res, 200, { ok: true, monitor: platform.disableMonitor(monitor[1]) });
       return reply(res, 404, {
         ok: false,
         error: 'not_found',
@@ -240,7 +250,7 @@ export function createServer({ store, publisher, root, platform }) {
     } catch (error) {
       const known =
         messages[error.message] ||
-        /^(invalid_|affiliate_|coupon_|product_|browser_import_|link_|source_|offer_|publication_|whatsapp_|delivery_|destination_)/.test(
+        /^(invalid_|affiliate_|coupon_|product_|browser_import_|link_|source_|monitor_|offer_|publication_|whatsapp_|delivery_|destination_)/.test(
           error.message,
         );
       if (!known) console.error('Request failed', { code: 'internal_error' });
