@@ -22,8 +22,17 @@ const dataDir = resolveDataDir({
   localAppData: process.env.LOCALAPPDATA,
 });
 const legacyDir = path.resolve(root, 'data');
-if (legacyDir !== dataDir && adoptLegacyData({ from: legacyDir, to: dataDir }).adopted)
-  console.log(`Banco copiado de ${legacyDir} para ${dataDir}`);
+if (legacyDir !== dataDir) {
+  const adoption = adoptLegacyData({ from: legacyDir, to: dataDir });
+  if (adoption.adopted) console.log(`Banco copiado de ${legacyDir} para ${dataDir}`);
+  else if (adoption.reason === 'running') {
+    // Starting now would create an empty database and the legacy one would never be adopted.
+    console.error(
+      `O Offer antigo (${legacyDir}) está aberto. Feche-o e abra este de novo para copiar o banco.`,
+    );
+    process.exit(1);
+  }
+}
 const releaseLock = acquireRuntimeLock(dataDir);
 process.on('exit', releaseLock);
 const store = new Store({ dataDir });
