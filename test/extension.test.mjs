@@ -337,7 +337,7 @@ test('extensão: barra afiliada ausente e sessão deslogada recebem códigos dis
 
 function documentFixture(
   t,
-  { schema, price = 'R$ 100,00', stock = 'Em estoque', hiddenBuy = false } = {},
+  { schema, price = 'R$ 100,00', stock = 'Em estoque', hiddenBuy = false, oldPrice, promo } = {},
 ) {
   const old = {
     document: globalThis.document,
@@ -370,9 +370,18 @@ function documentFixture(
                 ? buy
                 : null,
     querySelectorAll: (s) =>
-      s === 'script[type="application/ld+json"]' && schema
-        ? [{ textContent: JSON.stringify(schema) }]
-        : [],
+      s === 'script[type="application/ld+json"]'
+        ? schema
+          ? [{ textContent: JSON.stringify(schema) }]
+          : []
+        : s.includes('basisPrice')
+          ? [oldPrice]
+              .flat()
+              .filter(Boolean)
+              .map((text) => element(text))
+          : s.includes('promoPriceBlockMessage')
+            ? [promo].filter(Boolean).map((text) => element(text))
+            : [],
   };
   t.after(() => {
     for (const [key, value] of Object.entries(old)) {
@@ -407,6 +416,57 @@ test('leitura: schema de outro produto não substitui preço e estoque da págin
     },
   });
   assert.match(readProduct('amazon').error, /Preço ou variante/);
+});
+test('leitura Amazon: "De" só vale se for maior que o preço atual', (t) => {
+  documentFixture(t, { oldPrice: 'R$ 150,00' });
+  assert.equal(readProduct('amazon').oldPriceCents, 15000);
+  documentFixture(t, { oldPrice: 'R$ 100,00' });
+  assert.equal(readProduct('amazon').oldPriceCents, null);
+  documentFixture(t, { oldPrice: 'R$ 80,00' });
+  assert.equal(readProduct('amazon').oldPriceCents, null);
+  documentFixture(t, { oldPrice: ['R$ 150,00', 'R$ 170,00'] });
+  assert.equal(readProduct('amazon').oldPriceCents, null);
+  documentFixture(t, { oldPrice: ['R$ 150,00', 'R$ 150,00'] });
+  assert.equal(readProduct('amazon').oldPriceCents, 15000);
+  documentFixture(t);
+  assert.equal(readProduct('amazon').oldPriceCents, null);
+});
+test('leitura Amazon: cupom da página vira texto e valor calculável, sem clicar', (t) => {
+  documentFixture(t, {
+    promo: 'Cupom:\nAplicar cupom de 10% Ver itens participantes | Termos',
+  });
+  let read = readProduct('amazon');
+  assert.equal(read.couponText, 'Aplicar cupom de 10%');
+  assert.deepEqual(read.pageCoupon, {
+    label: 'Aplicar cupom de 10%',
+    mode: 'percent',
+    value: 10,
+    cap: null,
+    baseCents: 10000,
+  });
+  documentFixture(t, { promo: 'Economize R$ 20 com cupom' });
+  read = readProduct('amazon');
+  assert.deepEqual(
+    [read.pageCoupon.mode, read.pageCoupon.value, read.pageCoupon.baseCents],
+    ['fixed', 20, 10000],
+  );
+  documentFixture(t, { promo: 'Aplicar cupom de 5% até R$ 30' });
+  assert.equal(readProduct('amazon').pageCoupon.cap, 30);
+});
+test('leitura Amazon: cupom de banco/primeira compra não vira desconto da página', (t) => {
+  documentFixture(t, {
+    promo:
+      'Faça login para resgatar. 15% off com cartão Porto Bank Mastercard. Insira o código X\nFaça login para resgatar. Salve o cupom R$10 : ABC. Válido na sua primeira compra na Amazon',
+  });
+  const read = readProduct('amazon');
+  assert.equal(read.couponText, '');
+  assert.equal(read.pageCoupon, null);
+  documentFixture(t, { promo: 'Cupom de 5% de desconto aplicado' });
+  assert.equal(readProduct('amazon').pageCoupon, null);
+  documentFixture(t, { promo: 'Aplicar cupom de 8% na primeira compra' });
+  const conditional = readProduct('amazon');
+  assert.match(conditional.couponText, /primeira compra/);
+  assert.equal(conditional.pageCoupon, null);
 });
 test('links: botão Texto fora da ferramenta afiliada não é acionado e link solto é ignorado', (t) => {
   const { element } = documentFixture(t);

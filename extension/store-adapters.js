@@ -86,6 +86,10 @@ export function readProduct(marketplace) {
           stock: '#availability',
           buy: '#add-to-cart-button, #buy-now-button',
           variant: '#variation_size_name .selection, #variation_color_name .selection',
+          // The struck "De:" price of the price block (data-a-strike also excludes unit prices).
+          oldPrice:
+            '#corePriceDisplay_desktop_feature_div .basisPrice .a-offscreen, #corePriceDisplay_desktop_feature_div .a-text-price[data-a-strike="true"] .a-offscreen, #corePrice_feature_div .a-text-price[data-a-strike="true"] .a-offscreen',
+          coupon: '#promoPriceBlockMessage_feature_div, #couponBadge, #couponsInBuybox_feature_div',
         }
       : {
           title: 'h1',
@@ -193,9 +197,88 @@ export function readProduct(marketplace) {
       : Array.isArray(schema?.image)
         ? schema.image[0]
         : '';
+  const priceCents = domCents || schemaCents;
+  const moneyCents = (text) => {
+    const m = String(text ?? '')
+      .trim()
+      .match(/^(?:de:?\s*)?R\$\s*(\d{1,3}(?:\.\d{3})*|\d+),(\d{2})$/i);
+    return m ? Number(m[1].replaceAll('.', '')) * 100 + Number(m[2]) : null;
+  };
+  // The page is the only source: the struck price counts only when it is a single value above
+  // the current one. Shopee has no stable class names, so it looks for a line-through amount
+  // beside the price (nearest ancestor that holds one).
+  const struck = new Set();
+  if (marketplace === 'amazon')
+    for (const e of document.querySelectorAll(selectors.oldPrice))
+      struck.add(moneyCents(e.textContent));
+  else {
+    let scope = document.querySelector(selectors.price);
+    for (let i = 0; i < 3 && scope?.parentElement && !struck.size; i++) {
+      scope = scope.parentElement;
+      for (const e of scope.querySelectorAll('*'))
+        if (
+          moneyCents(e.textContent) !== null &&
+          visible(e) &&
+          (/line-through/.test(getComputedStyle(e).textDecorationLine || '') ||
+            e.closest('del,s,strike'))
+        )
+          struck.add(moneyCents(e.textContent));
+    }
+  }
+  const [struckCents] = struck.size === 1 ? struck : [null];
+  const oldPriceCents = struckCents > priceCents ? struckCents : null;
+  // Coupon lines the page shows (nothing is clicked or applied). Bank, app and first-purchase
+  // promotions repeat on almost every Amazon page and say nothing about this product's price.
+  const couponLine =
+    marketplace === 'amazon'
+      ? /aplicar\s+cupom|economize\s+R\$\s*[\d.,]+\s+com\s+(?:o\s+)?cupom|cupom\s+de\s+(?:R\$\s*)?\d/i
+      : /(?:cupom|voucher|desconto\s+de).*(?:R\$\s*[\d.,]+|\d+\s*%)\s*(?:de\s+)?off|(?:cupom|voucher|desconto)\s+de\s+R\$\s*[\d.,]+/i;
+  let couponRoots = [];
+  if (marketplace === 'amazon') couponRoots = [...document.querySelectorAll(selectors.coupon)];
+  else {
+    let scope = document.querySelector(selectors.price);
+    for (let i = 0; i < 2 && scope?.parentElement; i++) scope = scope.parentElement;
+    if (scope) couponRoots = [scope];
+  }
+  const couponLines = [];
+  for (const root of couponRoots)
+    if (visible(root))
+      for (const raw of String(root.innerText || '').split(/\n+/)) {
+        const line = raw
+          .replace(/fa[cç]a login para resgatar\.?/gi, '')
+          .replace(/ver itens participantes/gi, '')
+          .replace(/\|?\s*termos\b/gi, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (line.length < 140 && couponLine.test(line) && !couponLines.includes(line))
+          couponLines.push(line);
+      }
+  const conditional =
+    /primeira\s+compra|cart[aã]o|\bapp\b|assinante|\bprime\b|m[eé]li\s*\+|login|aplicad[oa]\b/i;
+  // An already-applied coupon is in the page price: never subtract it again.
+  const unconditional = couponLines.find((line) => !conditional.test(line));
+  const amount = (t) => {
+    const m = t.match(/R\$\s*(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d{1,2}))?/);
+    return m ? Number(m[1].replaceAll('.', '') + '.' + (m[2] || '0')) : null;
+  };
+  const percent = unconditional?.match(/(\d{1,3}(?:,\d+)?)\s*%/);
+  const fixed = unconditional ? amount(unconditional) : null;
+  const pageCoupon =
+    percent || fixed
+      ? {
+          label: unconditional,
+          mode: percent ? 'percent' : 'fixed',
+          value: percent ? Number(percent[1].replace(',', '.')) : fixed,
+          cap: amount(unconditional.match(/at[eé]\s+R\$[^%]*$/i)?.[0] || ''),
+          baseCents: priceCents,
+        }
+      : null;
   return {
     title,
-    priceCents: domCents || schemaCents,
+    priceCents,
+    oldPriceCents,
+    couponText: couponLines.join(' · '),
+    pageCoupon,
     imageUrl: img?.src || schemaImage || '',
     productUrl: location.href,
     variant,
