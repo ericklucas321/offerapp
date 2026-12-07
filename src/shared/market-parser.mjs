@@ -192,7 +192,7 @@ export function extractMarketDocument() {
       rendered(e) &&
       (selectedOffer || !e.closest('.ui-pdp-buy-box-offers__offer-list-item,.poly-card')),
   );
-  const prices = priceBlocks.flatMap((block) => {
+  const prices = priceBlocks.flatMap((block, index) => {
     const primary = block.querySelector('.ui-pdp-price__second-line');
     const context =
       (primary?.closest('.ui-pdp-price__price-breakdown-inline') || primary)?.innerText || '';
@@ -223,11 +223,11 @@ export function extractMarketDocument() {
           });
       }
     }
-    // The struck-through "De" price the page shows beside the current one.
-    for (const previous of block.querySelectorAll('.andes-money-amount--previous')) {
-      const value = money(previous);
-      if (value) options.push({ ...value, kind: 'old', condition: '' });
-    }
+    // The struck-through "De" price of the product's own (first) price block. Other
+    // .andes-money-amount--previous nodes on the page belong to recommendations.
+    const previous = index === 0 && block.querySelector('s.ui-pdp-price__original-value');
+    const oldValue = previous && money(previous);
+    if (oldValue) options.push({ ...oldValue, kind: 'old', condition: '' });
     return options;
   });
   // Visible coupon labels of the product page. Read-only: the extension never clicks them.
@@ -245,32 +245,28 @@ export function extractMarketDocument() {
     )
       couponTexts.push(t);
   }
-  // Embedded page state, pruned to the price, coupon and stock branches (fixtures stay small).
-  let state = null;
+  // The page's rendering context is JS, not JSON, but holds exactly one JSON "benefits" object
+  // (original price, final price, coupons). Found by brace matching, then parsed.
+  let benefits = null;
   try {
-    // A <script id="__PRELOADED_STATE__"> is also exposed as window.__PRELOADED_STATE__
-    // (named access), so an Element there means "not a state object": read its text instead.
-    const global = window.__PRELOADED_STATE__;
-    const rawState =
-      global && !(global instanceof Element)
-        ? global
-        : JSON.parse(document.getElementById('__PRELOADED_STATE__')?.textContent || 'null');
-    const wanted = /price|coupon|cupom|discount|stock|available_quantity/i;
-    const prune = (v, depth) => {
-      if (v === null || typeof v !== 'object' || depth > 12) return v;
-      if (Array.isArray(v)) return v.slice(0, 20).map((x) => prune(x, depth + 1));
-      const out = {};
-      for (const [k, x] of Object.entries(v)) {
-        if (wanted.test(k)) out[k] = x;
-        else {
-          const inner = prune(x, depth + 1);
-          if (inner && typeof inner === 'object' && Object.keys(inner).length) out[k] = inner;
-        }
+    const ctx = document.getElementById('__NORDIC_RENDERING_CTX__')?.textContent || '';
+    const start = ctx.indexOf('"benefits":{');
+    if (start >= 0) {
+      const open = start + '"benefits":'.length;
+      let depth = 0,
+        inString = false,
+        end = -1;
+      for (let i = open; i < ctx.length && end < 0; i++) {
+        const c = ctx[i];
+        if (inString) {
+          if (c === '\\') i++;
+          else if (c === '"') inString = false;
+        } else if (c === '"') inString = true;
+        else if (c === '{') depth++;
+        else if (c === '}' && --depth === 0) end = i + 1;
       }
-      return out;
-    };
-    const pruned = rawState ? prune(rawState, 0) : null;
-    if (pruned && JSON.stringify(pruned).length <= 40000) state = pruned;
+      if (end > 0) benefits = JSON.parse(ctx.slice(open, end));
+    }
   } catch {}
   const identityIds = Array.from(
     main.querySelectorAll(
@@ -357,7 +353,7 @@ export function extractMarketDocument() {
       '',
     prices,
     couponTexts,
-    state,
+    benefits,
     identityIds,
     publicListingId:
       main
@@ -397,31 +393,34 @@ function catalogListing(doc) {
 }
 
 const couponWords = /cupom|%\s*off|R\$\s*[\d.,]+\s*off/i;
-// Reads the price/coupon branches of the page's embedded state (see extractMarketDocument).
-// Pure; returns only what the state states outright. oldPriceCents is in cents, reais -> cents.
-export function fromEmbeddedState(state) {
-  const found = { oldPriceCents: null, couponText: '' };
-  const seen = new Set();
-  const walk = (node, inCoupon, depth) => {
-    if (!node || typeof node !== 'object' || seen.has(node) || depth > 14) return;
-    seen.add(node);
-    for (const [key, value] of Object.entries(node)) {
-      const coupon = inCoupon || /coupon|cupom/i.test(key);
-      if (/^(?:original_price|original_value|previous_price)$/i.test(key)) {
-        const reais = typeof value === 'object' && value ? value.value : value;
-        if (Number.isFinite(reais) && reais > 0) {
-          const cents = Math.round(reais * 100);
-          if (found.oldPriceCents === null || cents < found.oldPriceCents)
-            found.oldPriceCents = cents;
-        }
-      } else if (typeof value === 'string') {
-        const text = value.replace(/\s+/g, ' ').trim();
-        if (coupon && !found.couponText && text.length <= 200 && couponWords.test(text))
-          found.couponText = text;
-      } else walk(value, coupon, depth + 1);
-    }
-  };
-  walk(state, false, 0);
+const cents = (v) => (Number.isFinite(v?.value) && v.value > 0 ? Math.round(v.value * 100) : null);
+// Maps the page's "benefits" object. Pure. The Pix entry (payment_discount) is the payment
+// condition of the "Por" price, not a coupon; only a product_discount entry is a page coupon.
+export function fromEmbeddedState(benefits) {
+  const found = { oldPriceCents: null, couponText: '', pageCoupon: null };
+  if (!benefits || typeof benefits !== 'object') return found;
+  found.oldPriceCents = cents(benefits.original_price);
+  const coupon = (Array.isArray(benefits.coupons) ? benefits.coupons : []).find(
+    (c) => c?.benefit_type === 'product_discount' && c.source !== 'pix',
+  );
+  if (!coupon) return found;
+  const label = String(coupon.label || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const restrictions = (Array.isArray(coupon.restrictions) ? coupon.restrictions : [])
+    .map((r) => String(typeof r === 'string' ? r : (r?.label ?? r?.text ?? r?.description ?? '')))
+    .map((r) => r.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  found.couponText = [label, ...restrictions].filter(Boolean).join(' · ');
+  const d = coupon.discount;
+  if ((d?.mode === 'fixed' || d?.mode === 'percent') && Number.isFinite(d.value) && d.value > 0)
+    found.pageCoupon = {
+      label,
+      mode: d.mode,
+      value: d.value,
+      cap: Number.isFinite(d.cap?.value) ? d.cap.value : null,
+      baseCents: cents(coupon.base_price),
+    };
   return found;
 }
 
@@ -471,7 +470,7 @@ export function snapshotFromDocument(doc, requestedUrl, now = Date.now()) {
   const { price, condition } = options[0];
   // "De": the state first, the struck-through DOM price as plan B. Only a price above the
   // current one counts; never from history or another source.
-  const embedded = fromEmbeddedState(doc.state);
+  const embedded = fromEmbeddedState(doc.benefits);
   const domOld = doc.prices
     .filter((p) => p.kind === 'old' && p.currency === 'R$')
     .map((p) => brlCents(p.fraction, p.cents))
@@ -500,6 +499,7 @@ export function snapshotFromDocument(doc, requestedUrl, now = Date.now()) {
     priceCents: price,
     oldPriceCents,
     couponText,
+    pageCoupon: embedded.pageCoupon,
     available: Boolean(doc.stock && doc.buyEnabled && !doc.stockUnavailable),
     stockStatus: doc.stockUnavailable
       ? 'unavailable'

@@ -85,27 +85,40 @@ try {
   assert.equal(doc.stock, false);
   results.push('sem sinal de estoque');
 
+  const amount = (cls, f, c) =>
+    '<s class="andes-money-amount ' +
+    cls +
+    '"><span class="andes-money-amount__currency-symbol">R$</span><span class="andes-money-amount__fraction">' +
+    f +
+    '</span><span class="andes-money-amount__cents">' +
+    c +
+    '</span></s>';
   const priceBox = (extra) => `
     <h1 class="ui-pdp-title">Air Fryer 4L</h1>
-    <div class="ui-pdp-price"><div class="ui-pdp-price__first-line">
-      <s class="andes-money-amount andes-money-amount--previous"><span class="andes-money-amount__currency-symbol">R$</span><span class="andes-money-amount__fraction">259</span><span class="andes-money-amount__cents">90</span></s></div>
+    <div class="ui-pdp-price"><div class="ui-pdp-price__first-line">${amount('ui-pdp-price__original-value andes-money-amount--previous', 259, 90)}</div>
       <div class="ui-pdp-price__second-line"><span class="andes-money-amount"><span class="andes-money-amount__currency-symbol">R$</span><span class="andes-money-amount__fraction">189</span><span class="andes-money-amount__cents">90</span></span></div></div>
     ${extra}`;
+  const ctx =
+    '<script id="__NORDIC_RENDERING_CTX__">_n.ctx.r={"a":new Set(["x"]),"t":"{ \\" brace","benefits":{"original_price":{"value":259.9},"coupons":[{"label":"15% } OFF","restrictions":[]}]},"z":{"y":1}};</script>';
   doc = await read(
     priceBox(
-      '<div class="ui-vpp-coupons"><span>15% OFF até R$ 30 · primeira compra</span></div><div class="ui-pdp-promotions-pill-label">Frete grátis</div>',
-    ) +
-      '<script id="__PRELOADED_STATE__" type="application/json">{"components":{"price":{"original_price":{"value":259.9}},"title":"x","coupon":{"text":"15% OFF"}}}</script>',
+      '<div class="ui-vpp-coupons"><span>15% OFF até R$ 30 · primeira compra</span></div><div class="ui-pdp-promotions-pill-label">Frete grátis</div>' +
+        '<div class="poly-card"><s class="andes-money-amount andes-money-amount--previous"><span class="andes-money-amount__fraction">999</span></s></div>',
+    ) + ctx,
   );
   assert.deepEqual(
     doc.prices.filter((p) => p.kind === 'old').map((p) => [p.fraction, p.cents]),
     [['259', '90']],
+    'só o "De" do primeiro bloco de preço; recomendações são ignoradas',
   );
   assert.deepEqual(doc.couponTexts, ['15% OFF até R$ 30 · primeira compra']);
-  assert.deepEqual(doc.state, {
-    components: { price: { original_price: { value: 259.9 } }, coupon: { text: '15% OFF' } },
+  assert.deepEqual(doc.benefits, {
+    original_price: { value: 259.9 },
+    coupons: [{ label: '15% } OFF', restrictions: [] }],
   });
-  results.push('preço antigo e cupom');
+  doc = await read(priceBox(''));
+  assert.equal(doc.benefits, null);
+  results.push('preço antigo, cupom e benefits');
 } finally {
   await browser.close();
 }

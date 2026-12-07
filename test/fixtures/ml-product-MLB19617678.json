@@ -1,0 +1,88 @@
+{
+  "_provenance": "real benefits captured 2026-12-06; DOM fields synthetic",
+  "url": "https://produto.mercadolivre.com.br/MLB-19617678-produto-_JM",
+  "loginAttemptLimit": false,
+  "challenge": false,
+  "challengeReason": null,
+  "login": false,
+  "cards": [],
+  "title": "Micro-ondas 20L",
+  "image": "https://http2.mlstatic.com/D_NQ_NP_2X_000000-MLB00000000000_000000-F.webp",
+  "prices": [
+    {
+      "fraction": "406",
+      "cents": "43",
+      "currency": "R$",
+      "context": "R$ 406.43 no Pix",
+      "kind": "total",
+      "condition": "Pix"
+    },
+    {
+      "fraction": "659",
+      "cents": "0",
+      "currency": "R$",
+      "context": "R$ 659",
+      "kind": "old",
+      "condition": ""
+    }
+  ],
+  "couponTexts": [],
+  "benefits": {
+    "original_price": {
+      "value": 659,
+      "currency": "BRL"
+    },
+    "discounted_product_price": {
+      "value": 419,
+      "currency": "BRL"
+    },
+    "final_price": {
+      "value": 406.43,
+      "currency": "BRL"
+    },
+    "coupons": [
+      {
+        "id": "1",
+        "benefit_type": "payment_discount",
+        "resolution": "price_decrement",
+        "source": "pix",
+        "funders": [],
+        "status": "applied",
+        "label": "Desconto no Pix",
+        "restrictions": [],
+        "base_price": {
+          "value": 419,
+          "currency": "BRL"
+        },
+        "partial_price": {
+          "value": 406.43,
+          "currency": "BRL"
+        },
+        "discount": {
+          "mode": "fixed",
+          "value": 12.57,
+          "currency": "BRL",
+          "applied_amount": {
+            "value": 12.57,
+            "currency": "BRL"
+          }
+        }
+      }
+    ]
+  },
+  "identityIds": [],
+  "publicListingId": "MLB19617678",
+  "selectedSellerId": "",
+  "schemas": [],
+  "hasVariants": false,
+  "variants": [],
+  "variationId": "",
+  "stock": true,
+  "stockSignals": ["Estoque disponível"],
+  "schemaInStock": false,
+  "buyButtonCount": 1,
+  "stockUnavailable": false,
+  "buyEnabled": true,
+  "priceContext": "R$ 659 R$ 406.43",
+  "heading": "Micro-ondas 20L"
+}

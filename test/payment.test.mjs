@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { snapshotFromDocument, listingId, cleanProductUrl } from '../src/shared/market-parser.mjs';
 import { fixture } from './helpers.mjs';
+import { parseCouponText } from '../src/domain/page-coupon.mjs';
 const url = 'https://produto.mercadolivre.com.br/MLB-123456789-fixture';
 test('seletor de vendedor em pdp_filters mantém identidade e variante no link', () => {
   const url =
@@ -152,32 +153,82 @@ test('cupom: texto da página, vazio sem cupom', () => {
     '10% OFF',
   );
 });
-test('estado embutido vale antes do DOM e DOM é plano B', () => {
+const coupon = (over = {}) => ({
+  benefit_type: 'product_discount',
+  source: 'meli_coupon',
+  status: 'available',
+  label: 'R$ 669,05 com Cupom',
+  restrictions: [],
+  base_price: { value: 759.05 },
+  discount: { mode: 'fixed', value: 100, cap: { value: 100 } },
+  ...over,
+});
+const pixEntry = { benefit_type: 'payment_discount', source: 'pix', label: 'Desconto no Pix' };
+test('benefits: "De" do estado vale antes do DOM; estado menor que o atual cai no DOM', () => {
   const current = { ...total('73', 'Pix'), cents: '90' };
-  const state = {
-    components: { price: { original_price: { value: 119 } }, coupon: { text: 'R$ 20 OFF' } },
-  };
-  const fromState = snapshotFromDocument({ ...doc([current, old('150')]), state }, url);
-  assert.equal(fromState.oldPriceCents, 11900);
-  assert.equal(fromState.couponText, 'R$ 20 OFF');
-  // Estado com "De" que não é maior que o atual: cai no DOM.
-  const bad = { components: { price: { original_price: { value: 50 } } } };
+  const benefits = { original_price: { value: 119 }, coupons: [pixEntry] };
+  const s = snapshotFromDocument({ ...doc([current, old('150')]), benefits }, url);
+  assert.equal(s.oldPriceCents, 11900);
+  assert.equal(s.couponText, '');
+  assert.equal(s.pageCoupon, null);
+  const bad = { original_price: { value: 50 } };
   assert.equal(
-    snapshotFromDocument({ ...doc([current, old('150')]), state: bad }, url).oldPriceCents,
+    snapshotFromDocument({ ...doc([current, old('150')]), benefits: bad }, url).oldPriceCents,
     15000,
   );
 });
+test('benefits: Pix não é cupom; cupom de produto vira couponText e pageCoupon', () => {
+  const current = { ...total('73', 'Pix'), cents: '90' };
+  const benefits = { original_price: { value: 119 }, coupons: [pixEntry, coupon()] };
+  const s = snapshotFromDocument({ ...doc([current]), benefits }, url);
+  assert.equal(s.couponText, 'R$ 669,05 com Cupom');
+  assert.deepEqual(s.pageCoupon, {
+    label: 'R$ 669,05 com Cupom',
+    mode: 'fixed',
+    value: 100,
+    cap: 100,
+    baseCents: 75905,
+  });
+});
+test('benefits: restrições entram no couponText para a elegibilidade', () => {
+  const current = { ...total('73', 'Pix'), cents: '90' };
+  const benefits = {
+    original_price: { value: 119 },
+    coupons: [
+      coupon({ restrictions: ['primeira compra'], discount: { mode: 'percent', value: 15 } }),
+    ],
+  };
+  const s = snapshotFromDocument({ ...doc([current]), benefits }, url);
+  assert.equal(s.couponText, 'R$ 669,05 com Cupom · primeira compra');
+  assert.equal(parseCouponText(s.couponText).eligibility, 'primeira compra');
+  assert.deepEqual(
+    [s.pageCoupon.mode, s.pageCoupon.value, s.pageCoupon.cap],
+    ['percent', 15, null],
+  );
+});
 
-for (const [name, oldPriceCents, couponText, priceCents] of [
-  ['ml-product-old-price.json', 25990, '', 18990],
-  ['ml-product-percent-coupon.json', null, '10% OFF', 34900],
-  ['ml-product-conditional-coupon.json', 12900, '15% OFF até R$ 30 · primeira compra', 8990],
+for (const [id, priceCents, oldPriceCents, hasCoupon] of [
+  ['MLB19617678', 40643, 65900, false],
+  ['MLB81041922', 75905, 169900, true],
+  ['MLB55034955', 71910, 104900, false],
+  ['MLB33795714', 27990, 49990, false],
 ]) {
-  test(`fixture ${name}: "De" e cupom como a página mostrava`, () => {
-    const d = JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'));
-    const snapshot = snapshotFromDocument(d, d.url);
-    assert.equal(snapshot.priceCents, priceCents);
-    assert.equal(snapshot.oldPriceCents, oldPriceCents);
-    assert.equal(snapshot.couponText, couponText);
+  test(`fixture ${id}: "De" e cupom como a página mostrava`, () => {
+    const d = JSON.parse(
+      readFileSync(new URL(`./fixtures/ml-product-${id}.json`, import.meta.url), 'utf8'),
+    );
+    const s = snapshotFromDocument(d, d.url);
+    assert.equal(s.priceCents, priceCents);
+    assert.equal(s.oldPriceCents, oldPriceCents);
+    if (!hasCoupon) {
+      assert.equal(s.couponText, '');
+      assert.equal(s.pageCoupon, null);
+    } else {
+      assert.match(s.couponText, /com Cupom/);
+      assert.equal(s.pageCoupon.value, 100);
+      assert.equal(s.pageCoupon.mode, 'fixed');
+      assert.equal(s.pageCoupon.cap, 100);
+      assert.equal(s.pageCoupon.baseCents, 75905);
+    }
   });
 }

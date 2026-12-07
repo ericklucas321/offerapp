@@ -1,0 +1,60 @@
+{
+  "_provenance": "real benefits captured 2026-12-06; DOM fields synthetic (benefits rebuilt from the captured summary values, coupon entries follow the captured Pix entry shape)",
+  "url": "https://produto.mercadolivre.com.br/MLB-33795714-produto-_JM",
+  "loginAttemptLimit": false,
+  "challenge": false,
+  "challengeReason": null,
+  "login": false,
+  "cards": [],
+  "title": "Jogo de Jantar 20 Peças",
+  "image": "https://http2.mlstatic.com/D_NQ_NP_2X_000000-MLB00000000000_000000-F.webp",
+  "prices": [
+    {
+      "fraction": "279",
+      "cents": "9",
+      "currency": "R$",
+      "context": "R$ 279.9 no Pix",
+      "kind": "total",
+      "condition": "Pix"
+    },
+    {
+      "fraction": "499",
+      "cents": "9",
+      "currency": "R$",
+      "context": "R$ 499.9",
+      "kind": "old",
+      "condition": ""
+    }
+  ],
+  "couponTexts": [],
+  "benefits": {
+    "original_price": {
+      "value": 499.9,
+      "currency": "BRL"
+    },
+    "discounted_product_price": {
+      "value": 279.9,
+      "currency": "BRL"
+    },
+    "final_price": {
+      "value": 279.9,
+      "currency": "BRL"
+    },
+    "coupons": []
+  },
+  "identityIds": [],
+  "publicListingId": "MLB33795714",
+  "selectedSellerId": "",
+  "schemas": [],
+  "hasVariants": false,
+  "variants": [],
+  "variationId": "",
+  "stock": true,
+  "stockSignals": ["Estoque disponível"],
+  "schemaInStock": false,
+  "buyButtonCount": 1,
+  "stockUnavailable": false,
+  "buyEnabled": true,
+  "priceContext": "R$ 499.9 R$ 279.9",
+  "heading": "Jogo de Jantar 20 Peças"
+}

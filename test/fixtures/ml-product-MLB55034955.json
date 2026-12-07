@@ -1,0 +1,88 @@
+{
+  "_provenance": "real benefits captured 2026-12-06; DOM fields synthetic (benefits rebuilt from the captured summary values, coupon entries follow the captured Pix entry shape)",
+  "url": "https://produto.mercadolivre.com.br/MLB-55034955-produto-_JM",
+  "loginAttemptLimit": false,
+  "challenge": false,
+  "challengeReason": null,
+  "login": false,
+  "cards": [],
+  "title": "Smartphone Samsung Galaxy A07",
+  "image": "https://http2.mlstatic.com/D_NQ_NP_2X_000000-MLB00000000000_000000-F.webp",
+  "prices": [
+    {
+      "fraction": "719",
+      "cents": "1",
+      "currency": "R$",
+      "context": "R$ 719.1 no Pix",
+      "kind": "total",
+      "condition": "Pix"
+    },
+    {
+      "fraction": "1049",
+      "cents": "0",
+      "currency": "R$",
+      "context": "R$ 1049",
+      "kind": "old",
+      "condition": ""
+    }
+  ],
+  "couponTexts": [],
+  "benefits": {
+    "original_price": {
+      "value": 1049,
+      "currency": "BRL"
+    },
+    "discounted_product_price": {
+      "value": 799,
+      "currency": "BRL"
+    },
+    "final_price": {
+      "value": 719.1,
+      "currency": "BRL"
+    },
+    "coupons": [
+      {
+        "id": "1",
+        "benefit_type": "payment_discount",
+        "resolution": "price_decrement",
+        "source": "pix",
+        "funders": [],
+        "status": "applied",
+        "label": "Desconto no Pix",
+        "restrictions": [],
+        "base_price": {
+          "value": 799,
+          "currency": "BRL"
+        },
+        "partial_price": {
+          "value": 719.1,
+          "currency": "BRL"
+        },
+        "discount": {
+          "mode": "fixed",
+          "value": 79.9,
+          "currency": "BRL",
+          "applied_amount": {
+            "value": 79.9,
+            "currency": "BRL"
+          }
+        }
+      }
+    ]
+  },
+  "identityIds": [],
+  "publicListingId": "MLB55034955",
+  "selectedSellerId": "",
+  "schemas": [],
+  "hasVariants": false,
+  "variants": [],
+  "variationId": "",
+  "stock": true,
+  "stockSignals": ["Estoque disponível"],
+  "schemaInStock": false,
+  "buyButtonCount": 1,
+  "stockUnavailable": false,
+  "buyEnabled": true,
+  "priceContext": "R$ 1049 R$ 719.1",
+  "heading": "Smartphone Samsung Galaxy A07"
+}

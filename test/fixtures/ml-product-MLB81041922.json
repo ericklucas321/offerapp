@@ -1,0 +1,118 @@
+{
+  "_provenance": "real benefits captured 2026-12-06; DOM fields synthetic",
+  "url": "https://produto.mercadolivre.com.br/MLB-81041922-produto-_JM",
+  "loginAttemptLimit": false,
+  "challenge": false,
+  "challengeReason": null,
+  "login": false,
+  "cards": [],
+  "title": "Smartphone Moto G06 128GB",
+  "image": "https://http2.mlstatic.com/D_NQ_NP_2X_000000-MLB00000000000_000000-F.webp",
+  "prices": [
+    {
+      "fraction": "759",
+      "cents": "05",
+      "currency": "R$",
+      "context": "R$ 759.05 no Pix",
+      "kind": "total",
+      "condition": "Pix"
+    },
+    {
+      "fraction": "1699",
+      "cents": "0",
+      "currency": "R$",
+      "context": "R$ 1699",
+      "kind": "old",
+      "condition": ""
+    }
+  ],
+  "couponTexts": [],
+  "benefits": {
+    "original_price": {
+      "value": 1699,
+      "currency": "BRL"
+    },
+    "discounted_product_price": {
+      "value": 843.39,
+      "currency": "BRL"
+    },
+    "final_price": {
+      "value": 759.05,
+      "currency": "BRL"
+    },
+    "coupons": [
+      {
+        "id": "1",
+        "benefit_type": "payment_discount",
+        "resolution": "price_decrement",
+        "source": "pix",
+        "funders": [],
+        "status": "applied",
+        "label": "Desconto no Pix",
+        "restrictions": [],
+        "base_price": {
+          "value": 843.39,
+          "currency": "BRL"
+        },
+        "partial_price": {
+          "value": 759.05,
+          "currency": "BRL"
+        },
+        "discount": {
+          "mode": "fixed",
+          "value": 84.34,
+          "currency": "BRL",
+          "applied_amount": {
+            "value": 84.34,
+            "currency": "BRL"
+          }
+        }
+      },
+      {
+        "id": "13210175",
+        "benefit_type": "product_discount",
+        "resolution": "pill",
+        "source": "meli_coupon",
+        "funders": ["meli"],
+        "status": "available",
+        "label": "R$ 669,05 com Cupom",
+        "restrictions": [],
+        "base_price": {
+          "value": 759.05,
+          "currency": "BRL"
+        },
+        "discount": {
+          "mode": "fixed",
+          "value": 100,
+          "currency": "BRL",
+          "cap": {
+            "value": 100,
+            "currency": "BRL"
+          },
+          "applied_amount": {
+            "value": 0,
+            "currency": "BRL"
+          }
+        }
+      }
+    ],
+    "rebates": {
+      "reference_price_type": "list"
+    }
+  },
+  "identityIds": [],
+  "publicListingId": "MLB81041922",
+  "selectedSellerId": "",
+  "schemas": [],
+  "hasVariants": false,
+  "variants": [],
+  "variationId": "",
+  "stock": true,
+  "stockSignals": ["Estoque disponível"],
+  "schemaInStock": false,
+  "buyButtonCount": 1,
+  "stockUnavailable": false,
+  "buyEnabled": true,
+  "priceContext": "R$ 1699 R$ 759.05",
+  "heading": "Smartphone Moto G06 128GB"
+}
