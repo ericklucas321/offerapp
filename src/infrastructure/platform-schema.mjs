@@ -235,7 +235,9 @@ function groupFilters(db) {
     const mine = topics.filter((t) => JSON.parse(t.group_ids).includes(group.id));
     if (!mine.length) continue;
     // Groups inherit the niches their topics' keywords point to; none found keeps '[]' (accept all).
-    const niches = [...new Set(mine.flatMap((t) => JSON.parse(t.keywords)).flatMap(classifyNiches))];
+    const niches = [
+      ...new Set(mine.flatMap((t) => JSON.parse(t.keywords)).flatMap(classifyNiches)),
+    ];
     if (niches.length)
       db.prepare('UPDATE destination_groups SET niches=? WHERE id=?').run(
         JSON.stringify(niches),
