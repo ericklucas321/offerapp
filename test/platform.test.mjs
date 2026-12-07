@@ -575,3 +575,12 @@ test('produto lido sem tema entra como oferta e o grupo ativo decide a repetiç�
   product({}, { topicId: null, productUrl: url });
   assert.equal(store.listOffers().length, 1);
 });
+
+test('tema antigo com lojas estreitas aceita link colado de outra loja; editar não mexe nas colunas antigas', (t) => {
+  const { platform, store } = fixture(t);
+  store.prepare('UPDATE topics SET stores=\'["amazon"]\',min_cents=5,max_cents=9 WHERE id=1').run();
+  assert.ok(platform.addLink({ productUrl: url, topicId: 1 }));
+  platform.saveTopic({ id: 1, name: 'Casa', keywords: ['panela'], groupIds: ['123@g.us'] });
+  const row = store.db.prepare('SELECT stores,min_cents,max_cents FROM topics WHERE id=1').get();
+  assert.deepEqual({ ...row }, { stores: '["amazon"]', min_cents: 5, max_cents: 9 });
+});

@@ -223,15 +223,7 @@ export class Platform {
     return this.groups();
   }
   saveTopic(input) {
-    const {
-      name,
-      keywords,
-      stores = Object.keys(STORES),
-      groupIds,
-      minCents = 0,
-      maxCents = null,
-      enabled = true,
-    } = input;
+    const { name, keywords, groupIds, enabled = true } = input;
     requireValue(typeof name === 'string' && name.trim().length > 0 && name.length <= 100);
     requireValue(
       Array.isArray(keywords) &&
@@ -239,25 +231,14 @@ export class Platform {
         keywords.length <= 20 &&
         keywords.every((s) => typeof s === 'string' && s.trim() && s.length <= 100),
     );
-    requireValue(
-      Array.isArray(stores) && stores.length > 0 && stores.every((s) => Object.hasOwn(STORES, s)),
-    );
     const groups = new Set(this.groups().map((g) => g.id));
     requireValue(
       Array.isArray(groupIds) && groupIds.length > 0 && groupIds.every((id) => groups.has(id)),
-    );
-    requireValue(
-      Number.isSafeInteger(minCents) &&
-        minCents >= 0 &&
-        (maxCents === null || (Number.isSafeInteger(maxCents) && maxCents >= minCents)),
     );
     requireValue(typeof enabled === 'boolean');
     const values = [
       name.trim(),
       JSON.stringify(keywords.map((s) => s.trim())),
-      minCents,
-      maxCents,
-      JSON.stringify(stores),
       JSON.stringify(groupIds),
       +enabled,
     ];
@@ -267,9 +248,7 @@ export class Platform {
           this.store.prepare('SELECT 1 FROM topics WHERE id=?').get(input.id),
       );
       this.store
-        .prepare(
-          'UPDATE topics SET name=?,keywords=?,min_cents=?,max_cents=?,stores=?,group_ids=?,enabled=? WHERE id=?',
-        )
+        .prepare('UPDATE topics SET name=?,keywords=?,group_ids=?,enabled=? WHERE id=?')
         .run(...values, input.id);
       this.store
         .prepare(
@@ -279,9 +258,9 @@ export class Platform {
     } else
       this.store
         .prepare(
-          'INSERT INTO topics(name,keywords,min_cents,max_cents,stores,group_ids,enabled) VALUES(?,?,?,?,?,?,?)',
+          'INSERT INTO topics(name,keywords,min_cents,max_cents,stores,group_ids,enabled) VALUES(?,?,0,NULL,?,?,?)',
         )
-        .run(...values);
+        .run(values[0], values[1], JSON.stringify(Object.keys(STORES)), values[2], values[3]);
     return this.topics();
   }
   pair(extensionId) {
@@ -377,7 +356,6 @@ export class Platform {
     requireValue(topic?.enabled, 'link_topic_required');
     const marketplace = detectMarketplace(productUrl);
     requireValue(marketplace && extractProductKey(marketplace, productUrl), 'invalid_url');
-    requireValue(topic.stores.includes(marketplace), 'link_store_not_in_topic');
     // claimJob only hands out reads of a validated store; a link for any other store would
     // wait forever.
     requireValue(this.connectionReady(marketplace), 'link_store_not_ready');
@@ -887,7 +865,7 @@ export class Platform {
           title: keyword,
           reason: active
             ? `${new Set(result.urls).size} produto(s) encontrado(s) para "${keyword}"`
-            : 'Tema desativado; resultados ignorados',
+            : 'Termos extras desativados; resultados ignorados',
         });
       } else this.observe(job, result);
       this.store.prepare("UPDATE browser_jobs SET state='done',result=? WHERE id=?").run(

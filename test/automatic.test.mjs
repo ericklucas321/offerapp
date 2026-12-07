@@ -205,7 +205,7 @@ test('link não contorna nicho, faixa de preço nem estoque do grupo', (t) => {
         productUrl: 'https://www.amazon.com.br/dp/B0ABCDEFGH',
         topicId: 1,
       }),
-    /link_store_not_in_topic/,
+    /link_store_not_ready/,
   );
   assert.throws(() => platform.addLink({ productUrl: url(4), topicId: 99 }), /link_topic_required/);
   assert.throws(
