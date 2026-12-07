@@ -584,3 +584,168 @@ test('tema antigo com lojas estreitas aceita link colado de outra loja; editar n
   const row = store.db.prepare('SELECT stores,min_cents,max_cents FROM topics WHERE id=1').get();
   assert.deepEqual({ ...row }, { stores: '["amazon"]', min_cents: 5, max_cents: 9 });
 });
+
+// Fontes de ofertas no ciclo.
+const tgPost = (id, ...links) =>
+  `<div class="tgme_widget_message_wrap" data-post="canal/${id}"><div class="tgme_widget_message_text js-message_text">${links
+    .map((l) => `<a href="${l}">x</a>`)
+    .join(' ')}</div><time datetime="2026-12-07T10:00:00+00:00"></time></div>`;
+function sourceFetch(routes) {
+  const calls = [];
+  const impl = async (url) => {
+    calls.push(url);
+    const r = routes[url];
+    if (!r) throw new Error(`sem rede em teste: ${url}`);
+    if (r.throws) throw new Error(r.throws);
+    return { ok: (r.status ?? 200) < 400, status: r.status ?? 200, url, text: async () => r.html };
+  };
+  impl.calls = calls;
+  return impl;
+}
+const ML1 = 'https://produto.mercadolivre.com.br/MLB-111111111-fone';
+const ML2 = 'https://produto.mercadolivre.com.br/MLB-222222222-mouse';
+const sourceJobs = (store) =>
+  store
+    .prepare("SELECT * FROM browser_jobs WHERE kind='product' ORDER BY id")
+    .all()
+    .map((j) => ({ marketplace: j.marketplace, state: j.state, ...JSON.parse(j.payload) }));
+function telegramSource(platform, { enabled = true, niche = 'tech' } = {}) {
+  const s = platform.addSource({ kind: 'telegram', address: 'https://t.me/canal', niche });
+  if (enabled) platform.setSourceEnabled(s.id, true);
+  return s;
+}
+
+test('fonte ligada vira jobs de produto com o link resolvido; Telegram passa por resolveStoreLink', async (t) => {
+  const { platform, store } = fixture(t);
+  const source = telegramSource(platform);
+  // Link da fonte com tag de terceiros: o produto vai limpo, sem a tag.
+  const html =
+    tgPost(2, `${ML1}?matt_tool=terceiro&utm_source=x`) + tgPost(1, 'https://example.com/a');
+  const fetchImpl = sourceFetch({ 'https://t.me/s/canal': { html } });
+  assert.deepEqual(await platform.readSources({ fetchImpl }), { jobs: 1 });
+  assert.deepEqual(sourceJobs(store), [
+    { marketplace: 'mercadolivre', state: 'pending', productUrl: ML1, sourceId: source.id },
+  ]);
+  const row = store.prepare('SELECT * FROM offer_sources WHERE id=?').get(source.id);
+  assert.equal(row.last_error, '');
+  assert.ok(row.last_read_at);
+});
+
+test('fonte lida há menos de 30 min ou desligada não é lida; operação parada também não', async (t) => {
+  const { platform, store, advance } = fixture(t);
+  telegramSource(platform);
+  platform.addSource({ kind: 'telegram', address: 'outrocanal' });
+  const fetchImpl = sourceFetch({ 'https://t.me/s/canal': { html: tgPost(1, ML1) } });
+  await platform.readSources({ fetchImpl });
+  assert.deepEqual(fetchImpl.calls, ['https://t.me/s/canal'], 'desligada não é lida');
+  await platform.readSources({ fetchImpl });
+  assert.equal(fetchImpl.calls.length, 1, 'lida há pouco');
+  advance(31 * 60000);
+  store.prepare("UPDATE browser_jobs SET state='done'").run();
+  await platform.readSources({ fetchImpl });
+  assert.equal(fetchImpl.calls.length, 2);
+  advance(31 * 60000);
+  store.setOperation(false);
+  assert.deepEqual(await platform.readSources({ fetchImpl }), { jobs: 0 });
+  assert.equal(fetchImpl.calls.length, 2);
+});
+
+test('produto com job pendente ou lido nas últimas 24 h é pulado; loja não pronta ignora o link', async (t) => {
+  const { platform, store, advance, observation, complete } = fixture(t);
+  telegramSource(platform);
+  const html =
+    tgPost(3, ML1) + tgPost(2, ML2) + tgPost(1, 'https://www.amazon.com.br/dp/B0FGDKYGFS');
+  const fetchImpl = sourceFetch({ 'https://t.me/s/canal': { html } });
+  platform.addJob('mercadolivre', 'product', { productUrl: ML1 });
+  assert.deepEqual(await platform.readSources({ fetchImpl }), { jobs: 1 });
+  assert.deepEqual(
+    sourceJobs(store).map((j) => j.productUrl),
+    [ML1, ML2],
+    'ML1 já pendente; Amazon sem loja pronta',
+  );
+  // ML1 lido agora: some o job pendente e o produto fica 24 h fora.
+  complete();
+  complete();
+  assert.ok(observation);
+  advance(31 * 60000);
+  assert.deepEqual(await platform.readSources({ fetchImpl }), { jobs: 0 });
+  advance(24 * 3600000);
+  assert.deepEqual(await platform.readSources({ fetchImpl }), { jobs: 2 });
+});
+
+test('erro de leitura grava last_error em português e não derruba o ciclo; tenta de novo só após 30 min', async (t) => {
+  const { platform, store, advance } = fixture(t);
+  const bad = telegramSource(platform);
+  const good = platform.addSource({ kind: 'telegram', address: 'bomcanal' });
+  platform.setSourceEnabled(good.id, true);
+  const fetchImpl = sourceFetch({
+    'https://t.me/s/canal': { status: 500, html: '' },
+    'https://t.me/s/bomcanal': { html: tgPost(1, ML1).replaceAll('canal/', 'bomcanal/') },
+  });
+  assert.deepEqual(await platform.readSources({ fetchImpl }), { jobs: 1 });
+  const row = store.prepare('SELECT * FROM offer_sources WHERE id=?').get(bad.id);
+  assert.match(row.last_error, /HTTP 500/);
+  assert.ok(row.last_read_at, 'falha também marca a tentativa');
+  await platform.readSources({ fetchImpl });
+  assert.equal(fetchImpl.calls.filter((u) => u.endsWith('/canal')).length, 1);
+  // Leitura boa depois limpa o erro.
+  fetchImpl.calls.length = 0;
+  advance(31 * 60000);
+  const ok = sourceFetch({ 'https://t.me/s/canal': { html: tgPost(5, ML2) } });
+  await platform.readSources({ fetchImpl: ok });
+  assert.equal(
+    store.prepare('SELECT last_error FROM offer_sources WHERE id=?').get(bad.id).last_error,
+    '',
+  );
+});
+
+test('leituras de fonte não se sobrepõem', async (t) => {
+  const { platform } = fixture(t);
+  telegramSource(platform);
+  let release;
+  const gate = new Promise((r) => (release = r));
+  let calls = 0;
+  const fetchImpl = async () => {
+    calls++;
+    await gate;
+    return { ok: true, status: 200, text: async () => tgPost(1, ML1) };
+  };
+  const first = platform.readSources({ fetchImpl });
+  assert.deepEqual(await platform.readSources({ fetchImpl }), { jobs: 0 });
+  release();
+  assert.deepEqual(await first, { jobs: 1 });
+  assert.equal(calls, 1);
+});
+
+test('oferta de fonte recebe o nicho da fonte além dos classificados', async (t) => {
+  const { platform, store, complete } = fixture(t);
+  platform.saveGroup({ id: '123@g.us', niches: [] }, GROUPS);
+  telegramSource(platform, { niche: 'casa' });
+  await platform.readSources({
+    fetchImpl: sourceFetch({ 'https://t.me/s/canal': { html: tgPost(1, ML1) } }),
+  });
+  complete({ title: 'Fone bluetooth sem fio' });
+  const niches = JSON.parse(store.listOffers()[0].niches);
+  assert.ok(niches.includes('casa') && niches.includes('tech'), niches.join());
+});
+
+test('adicionar fonte valida o canal e nasce desligada', (t) => {
+  const { platform } = fixture(t);
+  assert.throws(
+    () => platform.addSource({ kind: 'telegram', address: 'https://t.me/+convite' }),
+    /invalid_source_channel/,
+  );
+  assert.throws(
+    () => platform.addSource({ kind: 'telegram', address: 'canal', niche: 'nada' }),
+    /invalid_source_niche/,
+  );
+  assert.throws(
+    () => platform.addSource({ kind: 'promobit', address: 'canal' }),
+    /invalid_request/,
+  );
+  const s = platform.addSource({ kind: 'telegram', address: '@canal', niche: 'tech' });
+  assert.equal(s.enabled, false);
+  assert.equal(s.address, 'canal');
+  assert.throws(() => platform.addSource({ kind: 'telegram', address: 'canal' }), /source_exists/);
+  assert.equal(platform.sources().find((x) => x.id === s.id).label, '@canal');
+});

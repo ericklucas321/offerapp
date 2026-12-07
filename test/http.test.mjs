@@ -297,3 +297,38 @@ test('grupo aceita e devolve nichos, lojas, faixa, desconto e nota; nicho descon
   assert.equal(group.min_score, 40);
   assert.equal((await post('/api/platform/groups', { ...body, niches: ['nada'] })).status, 400);
 });
+
+test('fontes: lista, adiciona canal do Telegram desligado, liga e desliga; entradas inválidas dão 400', async (t) => {
+  const { base, post } = await fixture(t);
+  let r = await fetch(base + '/api/sources');
+  const seeded = (await r.json()).sources;
+  assert.ok(seeded.length > 0 && seeded.every((s) => s.enabled === false));
+  r = await post('/api/sources', {
+    kind: 'telegram',
+    address: 'https://t.me/ofertascanal',
+    niche: 'tech',
+  });
+  assert.equal(r.status, 200);
+  const { source } = await r.json();
+  assert.equal(source.enabled, false);
+  assert.equal(source.address, 'ofertascanal');
+  for (const data of [
+    { kind: 'telegram', address: 'https://t.me/+convite' },
+    { kind: 'telegram', address: 'ofertascanal' },
+    { kind: 'telegram', address: 'outrocanal', niche: 'nada' },
+    { kind: 'promobit', address: 'https://exemplo.com' },
+  ]) {
+    r = await post('/api/sources', data);
+    assert.equal(r.status, 400, JSON.stringify(data));
+    assert.ok((await r.json()).message);
+  }
+  assert.match(
+    (await (await post('/api/sources', { kind: 'telegram', address: 't.me/+x' })).json()).message,
+    /canal/i,
+  );
+  r = await post(`/api/sources/${source.id}`, { enabled: true });
+  assert.equal(r.status, 200);
+  assert.equal((await r.json()).source.enabled, true);
+  assert.equal((await post('/api/sources/9999', { enabled: true })).status, 400);
+  assert.equal((await post(`/api/sources/${source.id}`, { enabled: 'sim' })).status, 400);
+});

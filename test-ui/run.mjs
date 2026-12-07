@@ -76,6 +76,27 @@ try {
     assert.equal(await page.locator('#automaticForm').count(), 0);
   });
 
+  await step('Fontes: adicionar canal, ligar com aviso de termos', async () => {
+    await page.locator('[data-settings-tab="sources"]').click();
+    await page.locator('#sourceForm [name=address]').fill('t.me/ofertasuicanal');
+    await page.getByRole('button', { name: 'Adicionar canal' }).click();
+    await waitToast('Canal adicionado');
+    const added = fixture.platform.sources().find((s) => s.address === 'ofertasuicanal');
+    assert.equal(added.enabled, false);
+    let message = '';
+    page.once('dialog', (d) => {
+      message = d.message();
+      d.accept();
+    });
+    await page
+      .locator('article', { hasText: '@ofertasuicanal' })
+      .getByRole('button', { name: 'Ligar' })
+      .click();
+    await page.waitForFunction(() => document.body.textContent.includes('Ligada'));
+    assert.match(message, /Você assume os termos de uso deste site/);
+    assert.equal(fixture.platform.sources().find((s) => s.id === added.id).enabled, true);
+  });
+
   await step('Link + tema entra como leitura pendente enquanto pausado', async () => {
     await page.locator('[data-section="operation"]').click();
     await page.locator('#linkForm [name=productUrl]').fill(productUrl);

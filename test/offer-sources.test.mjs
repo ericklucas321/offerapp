@@ -280,3 +280,24 @@ test('malformed links do not abort a read and Shopee landing pages become produc
   );
   assert.equal(links.length, 1);
 });
+
+test('readSource reports Promobit 429 even after earlier non-store offers', async () => {
+  const html = [1, 2, 3]
+    .map((n) => `{"offerId":${n},"offerPublished":"2026-12-0${n}T10:00:00-0300"}`)
+    .join('');
+  const routes = {
+    'https://www.promobit.com.br/c/': { html },
+    // Newest first: 3 is not a store, 2 is blocked.
+    'https://www.promobit.com.br/Redirect/to/3/': {
+      html: "<script>var l = 'https://www.kabum.com.br/p/1';</script>",
+    },
+    'https://www.promobit.com.br/Redirect/to/2/': { status: 429 },
+  };
+  await assert.rejects(
+    readSource(
+      { kind: 'promobit', address: 'https://www.promobit.com.br/c/' },
+      { fetchImpl: fakeFetch(routes) },
+    ),
+    /Promobit recusou a leitura \(429\)/,
+  );
+});

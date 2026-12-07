@@ -14,6 +14,11 @@ const messages = {
   invalid_url: 'Use o link HTTPS de um produto do Mercado Livre, Amazon ou Shopee.',
   delivery_not_cancellable: 'Este envio já iniciou ou terminou.',
   delivery_confirmation_required: 'Confira o grupo e confirme que a mensagem não foi enviada.',
+  invalid_source_channel:
+    'Canal inválido. Use o endereço de um canal público do Telegram, como t.me/nome ou @nome.',
+  invalid_source_niche: 'Escolha um nicho da lista.',
+  source_exists: 'Esta fonte já está cadastrada.',
+  source_not_found: 'Fonte não encontrada.',
   invalid_request: 'Confira os campos e tente novamente.',
 };
 function reply(res, status, data) {
@@ -167,6 +172,8 @@ export function createServer({ store, publisher, root, platform }) {
           }
           return res.end();
         }
+        if (route === '/api/sources')
+          return reply(res, 200, { ok: true, sources: platform.sources() });
         if (route === '/api/whatsapp/groups')
           return reply(res, 200, { ok: true, groups: await publisher.groups() });
       }
@@ -183,6 +190,14 @@ export function createServer({ store, publisher, root, platform }) {
           if (data.active) platform.tick(true);
           return reply(res, 200, { ok: true, active: store.operationActive() });
         }
+        if (route === '/api/sources')
+          return reply(res, 200, { ok: true, source: platform.addSource(data) });
+        const source = route.match(/^\/api\/sources\/(\d+)$/);
+        if (source)
+          return reply(res, 200, {
+            ok: true,
+            source: platform.setSourceEnabled(source[1], data.enabled),
+          });
         if (route === '/api/links')
           return reply(res, 202, { ok: true, jobId: platform.addLink(data) });
         if (route === '/api/platform/groups')
@@ -225,7 +240,7 @@ export function createServer({ store, publisher, root, platform }) {
     } catch (error) {
       const known =
         messages[error.message] ||
-        /^(invalid_|affiliate_|coupon_|product_|browser_import_|link_|offer_|publication_|whatsapp_|delivery_|destination_)/.test(
+        /^(invalid_|affiliate_|coupon_|product_|browser_import_|link_|source_|offer_|publication_|whatsapp_|delivery_|destination_)/.test(
           error.message,
         );
       if (!known) console.error('Request failed', { code: 'internal_error' });

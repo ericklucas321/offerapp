@@ -243,6 +243,7 @@ async function readPromobit(html, fetchImpl) {
   let attempts = 0;
   let failures = 0;
   let status = '';
+  let blocked = false;
   // Uma consulta por vez: o Promobit bloqueia quem abre muitos links seguidos.
   for (const offer of offers.slice(0, MAX_LINKS)) {
     attempts++;
@@ -253,14 +254,17 @@ async function readPromobit(html, fetchImpl) {
     if (r.error) {
       failures++;
       status = String(r.error);
-      if (r.error === 429) break; // recuo simples: a próxima leitura tenta de novo
+      if (r.error === 429) {
+        blocked = true;
+        break; // recuo simples: a próxima leitura tenta de novo
+      }
       continue;
     }
     if (!r.url || found.has(r.url)) continue;
     found.add(r.url);
     out.push({ url: r.url, postedAt: offer.time ? new Date(offer.time).toISOString() : '' });
   }
-  if (!out.length && attempts && failures === attempts)
+  if (!out.length && attempts && (blocked || failures === attempts))
     throw new Error(
       `Promobit recusou a leitura (${status === 'network' ? 'sem resposta' : status}).`,
     );

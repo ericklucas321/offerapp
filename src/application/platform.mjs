@@ -5,6 +5,7 @@ import {
   detectMarketplace,
   marketplaceLabel,
 } from '../domain/messages.mjs';
+import { readSource, resolveStoreLink, telegramChannel } from '../infrastructure/offer-sources.mjs';
 import { observedPageFields } from '../domain/page-coupon.mjs';
 import { repeatAllowed } from '../domain/rules.mjs';
 import { AutomaticPublication } from './automatic-publication.mjs';
@@ -89,6 +90,7 @@ export class Platform {
   constructor({ store, policy, now = Date.now, publisherReady = () => false }) {
     Object.assign(this, { store, policy, now });
     this.timer = null;
+    this.readingSources = false;
     this.automation = new AutomaticPublication({
       store,
       policy,
@@ -960,6 +962,11 @@ export class Platform {
         o.priceCondition,
       );
     const topic = this.topics().find((t) => t.id === job.topic_id);
+    const sourceNiches = [
+      this.store
+        .prepare('SELECT niche FROM offer_sources WHERE id=?')
+        .get(Number(requestedPayload.sourceId) || 0)?.niche,
+    ].filter(Boolean);
     const pageFields = observedPageFields(o);
     const createObservedOffer = (editorial = {}) => {
       const created = this.store.createOffer(
@@ -977,7 +984,7 @@ export class Platform {
         },
         { env: affiliateEnv },
       );
-      this.storeNichesAndScore(created);
+      this.storeNichesAndScore(created, sourceNiches);
       return this.store.setOfferEvidence(created.id, {
         verifiedAt: o.observedAt,
         stockStatus: o.stockStatus,
@@ -1062,7 +1069,15 @@ export class Platform {
           offer.id,
         );
       this.store.updateCapturePrice(offer.id, evidence);
-      this.storeNichesAndScore(this.store.getOffer(offer.id));
+      this.storeNichesAndScore(
+        this.store.getOffer(offer.id),
+        // A refresh keeps what the offer already carries (it has no source of its own).
+        requestedPayload.sourceId
+          ? sourceNiches
+          : job.kind === 'refresh'
+            ? parse(offer.niches)
+            : [],
+      );
       if (
         previous &&
         offer.note === previous.price_condition &&
@@ -1183,7 +1198,8 @@ export class Platform {
       : groups.map((g, i) => `${g.name}: ${reasons[i]}`).join(' · ');
   }
   // Niches and score are fixed from what the store page showed, once per read of the offer.
-  storeNichesAndScore(offer) {
+  // `extraNiches` joins the classified ones (the niche of the source the product came from).
+  storeNichesAndScore(offer, extraNiches = []) {
     const { score } = scoreOffer({
       title: offer.title,
       marketplace: offer.marketplace,
@@ -1195,7 +1211,11 @@ export class Platform {
     });
     this.store
       .prepare('UPDATE offers SET niches=?,score=? WHERE id=?')
-      .run(JSON.stringify(classifyNiches(offer.title)), score, offer.id);
+      .run(
+        JSON.stringify([...new Set([...classifyNiches(offer.title), ...extraNiches])]),
+        score,
+        offer.id,
+      );
   }
   async preflight(job) {
     if (job.mode === 'automatic') {
@@ -1309,6 +1329,108 @@ export class Platform {
     this.store.setSetting('last_search_at', new Date(this.now()).toISOString());
     this.store.setSetting('next_search_at', new Date(this.now() + 1800000).toISOString());
   }
+  // Offer sources (Telegram channels, Promobit categories). Third-party sources are born off.
+  sources() {
+    return this.store
+      .prepare('SELECT * FROM offer_sources ORDER BY id')
+      .all()
+      .map((s) => ({
+        id: s.id,
+        kind: s.kind,
+        address: s.address,
+        label: s.label,
+        niche: s.niche,
+        enabled: Boolean(s.enabled),
+        lastReadAt: s.last_read_at,
+        lastError: s.last_error,
+      }));
+  }
+  addSource({ kind, address, niche = '' }) {
+    requireValue(kind === 'telegram');
+    const channel = telegramChannel(address);
+    requireValue(channel, 'invalid_source_channel');
+    requireValue(
+      typeof niche === 'string' && (niche === '' || NICHES_BY_ID.has(niche)),
+      'invalid_source_niche',
+    );
+    requireValue(
+      !this.store.prepare('SELECT 1 FROM offer_sources WHERE address=?').get(channel),
+      'source_exists',
+    );
+    const r = this.store
+      .prepare(
+        "INSERT INTO offer_sources(kind,address,label,niche,enabled) VALUES('telegram',?,?,?,0)",
+      )
+      .run(channel, `@${channel}`, niche);
+    return this.sources().find((s) => s.id === Number(r.lastInsertRowid));
+  }
+  setSourceEnabled(id, enabled) {
+    requireValue(typeof enabled === 'boolean');
+    const r = this.store
+      .prepare('UPDATE offer_sources SET enabled=? WHERE id=?')
+      .run(enabled ? 1 : 0, Number(id));
+    requireValue(r.changes === 1, 'source_not_found');
+    return this.sources().find((s) => s.id === Number(id));
+  }
+  // Reads each enabled source not read in the last 30 minutes, one at a time, and turns the
+  // store links it finds into product reads. A failing source records its error and waits the
+  // same 30 minutes. Calls do not overlap.
+  async readSources({ fetchImpl = globalThis.fetch } = {}) {
+    if (this.readingSources || !this.store.operationActive()) return { jobs: 0 };
+    this.readingSources = true;
+    let jobs = 0;
+    try {
+      const due = new Date(this.now() - 1800000).toISOString();
+      const sources = this.store
+        .prepare(
+          'SELECT * FROM offer_sources WHERE enabled=1 AND (last_read_at IS NULL OR last_read_at<=?) ORDER BY id',
+        )
+        .all(due);
+      for (const source of sources) {
+        let error = '';
+        try {
+          jobs += await this.queueSourceLinks(source, fetchImpl);
+        } catch (e) {
+          error = String(e?.message || 'Falha ao ler a fonte.');
+          if (/fetch failed|timeout|aborted/i.test(error))
+            error = 'Não foi possível acessar a fonte.';
+        }
+        this.store
+          .prepare('UPDATE offer_sources SET last_read_at=?,last_error=? WHERE id=?')
+          .run(new Date(this.now()).toISOString(), error, source.id);
+      }
+    } finally {
+      this.readingSources = false;
+    }
+    return { jobs };
+  }
+  async queueSourceLinks(source, fetchImpl) {
+    let created = 0;
+    for (const { url } of await readSource(source, { fetchImpl })) {
+      // Third-party affiliate tags never travel: the link comes back clean and the user's own
+      // tag is added by the store page's generator.
+      const productUrl = await resolveStoreLink(url, { fetchImpl }).catch(() => null);
+      const marketplace = productUrl && detectMarketplace(productUrl);
+      const key = marketplace && extractProductKey(marketplace, productUrl);
+      if (!key || !this.connectionReady(marketplace)) continue;
+      const pending = this.store
+        .prepare(
+          "SELECT payload FROM browser_jobs WHERE marketplace=? AND kind='product' AND state IN ('pending','running')",
+        )
+        .all(marketplace)
+        .some((j) => extractProductKey(marketplace, JSON.parse(j.payload).productUrl) === key);
+      const recent = this.store
+        .prepare(
+          'SELECT observed_at FROM platform_observations WHERE marketplace=? AND product_key=?',
+        )
+        .all(marketplace, key)
+        .some((o) => this.now() - Date.parse(o.observed_at) < 86400000);
+      if (pending || recent) continue;
+      this.addJob(marketplace, 'product', { productUrl, sourceId: source.id });
+      created++;
+    }
+    return created;
+  }
   start() {
     if (!this.timer)
       this.timer = setInterval(() => {
@@ -1318,6 +1440,7 @@ export class Platform {
         } catch (e) {
           console.error('Search cycle failed', e.message);
         }
+        this.readSources().catch((e) => console.error('Source read failed', e.message));
       }, 30000);
   }
   stop() {

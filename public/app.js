@@ -707,6 +707,56 @@ function renderSettings() {
         }),
     );
   }
+  if (settingsTab === 'sources') renderSources(target);
+}
+async function renderSources(target) {
+  target.innerHTML = '<p class="muted">Carregando fontes…</p>';
+  let sources;
+  try {
+    sources = (await api('/api/sources')).sources;
+  } catch (e) {
+    if (settingsTab === 'sources')
+      target.innerHTML = `<p class="inline-error">${esc(e.message)}</p>`;
+    return;
+  }
+  if (settingsTab !== 'sources') return;
+  const nicheOptions = (view.platform?.niches || [])
+    .map((n) => `<option value="${esc(n.id)}">${esc(n.label)}</option>`)
+    .join('');
+  target.innerHTML = `<div class="settings-grid"><article class="settings-card"><h2>Adicionar canal do Telegram</h2><p>O Offer lê a prévia pública do canal, abre cada link de loja e confere o produto na página da loja. O link enviado leva sempre a sua tag.</p><form id="sourceForm"><label>Canal<input name="address" required maxlength="200" placeholder="t.me/nomedocanal ou @nomedocanal"></label><label>Nicho do canal<select name="niche"><option value="">Sem nicho</option>${nicheOptions}</select></label><div class="form-actions"><button type="submit">Adicionar canal</button></div></form></article><div>${
+    sources.length
+      ? sources
+          .map(
+            (s) =>
+              `<article class="settings-card"><div class="card-heading"><h3>${esc(s.label)}</h3><span class="badge ${s.enabled ? '' : 'neutral'}">${s.enabled ? 'Ligada' : 'Desligada'}</span></div><p class="muted">${s.kind === 'promobit' ? 'Promobit' : 'Telegram'}${s.niche ? ' · ' + esc(s.niche) : ''}</p><small>Última leitura: ${s.lastReadAt ? esc(date(s.lastReadAt)) : 'ainda não lida'}</small>${s.lastError ? `<p class="inline-error">${esc(s.lastError)}</p>` : ''}<div class="form-actions"><button class="secondary small" data-source-toggle="${s.id}" data-enabled="${s.enabled ? '0' : '1'}">${s.enabled ? 'Desligar' : 'Ligar'}</button></div></article>`,
+          )
+          .join('')
+      : empty('Nenhuma fonte ainda.', 'Adicione um canal público do Telegram.')
+  }</div></div>`;
+  target.querySelectorAll('[data-source-toggle]').forEach(
+    (b) =>
+      (b.onclick = () => {
+        const enable = b.dataset.enabled === '1';
+        if (enable && !confirm('Você assume os termos de uso deste site')) return;
+        act(b, async () => {
+          await api(`/api/sources/${b.dataset.sourceToggle}`, { enabled: enable });
+          await renderSources(target);
+        });
+      }),
+  );
+  const form = $('sourceForm');
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    act(e.submitter, async () => {
+      await api('/api/sources', {
+        kind: 'telegram',
+        address: form.elements.address.value,
+        niche: form.elements.niche.value,
+      });
+      await renderSources(target);
+      toast('Canal adicionado, desligado. Ligue quando quiser que o Offer leia.');
+    });
+  };
 }
 function groupForm(g) {
   const niches = g.niches ?? [],
