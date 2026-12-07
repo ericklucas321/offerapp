@@ -227,12 +227,14 @@ export function readProduct(marketplace) {
   }
   const [struckCents] = struck.size === 1 ? struck : [null];
   const oldPriceCents = struckCents > priceCents ? struckCents : null;
-  // Coupon lines the page shows (nothing is clicked or applied). Bank, app and first-purchase
-  // promotions repeat on almost every Amazon page and say nothing about this product's price.
+  // Coupon lines the page shows (nothing is clicked or applied). Conditional coupons (first
+  // purchase, app, card, minimum spend) are kept with their condition; they are never presented
+  // as an unconditional discount.
   const couponLine =
     marketplace === 'amazon'
-      ? /aplicar\s+cupom|economize\s+R\$\s*[\d.,]+\s+com\s+(?:o\s+)?cupom|cupom\s+de\s+(?:R\$\s*)?\d/i
+      ? /\d/
       : /(?:cupom|voucher|desconto\s+de).*(?:R\$\s*[\d.,]+|\d+\s*%)\s*(?:de\s+)?off|(?:cupom|voucher|desconto)\s+de\s+R\$\s*[\d.,]+/i;
+  const couponWord = /cupom|\boff\b/i;
   let couponRoots = [];
   if (marketplace === 'amazon') couponRoots = [...document.querySelectorAll(selectors.coupon)];
   else {
@@ -250,28 +252,56 @@ export function readProduct(marketplace) {
           .replace(/\|?\s*termos\b/gi, '')
           .replace(/\s+/g, ' ')
           .trim();
-        if (line.length < 140 && couponLine.test(line) && !couponLines.includes(line))
+        if (
+          line.length < 140 &&
+          couponWord.test(line) &&
+          couponLine.test(line) &&
+          !couponLines.includes(line)
+        )
           couponLines.push(line);
       }
-  const conditional =
-    /primeira\s+compra|cart[aã]o|\bapp\b|assinante|\bprime\b|m[eé]li\s*\+|login|aplicad[oa]\b/i;
-  // An already-applied coupon is in the page price: never subtract it again.
-  const unconditional = couponLines.find((line) => !conditional.test(line));
   const amount = (t) => {
     const m = t.match(/R\$\s*(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d{1,2}))?/);
     return m ? Number(m[1].replaceAll('.', '') + '.' + (m[2] || '0')) : null;
   };
-  const percent = unconditional?.match(/(\d{1,3}(?:,\d+)?)\s*%/);
-  const fixed = unconditional ? amount(unconditional) : null;
+  const minimumRe =
+    /(?:em\s+pedidos?(?:\s+de)?|acima\s+de|a\s+partir\s+de|pedido\s+m[ií]n\.?|m[ií]n\.?|m[ií]nimo\s+de)\s*R\$\s*(?:\d{1,3}(?:\.\d{3})+|\d+)(?:,\d{1,2})?\+?/i;
+  const eligibilityOf = (line) => {
+    if (/primeira\s+compra|1[ºo]\s+pedido|novo\s+usu[aá]rio|novos\s+clientes/i.test(line))
+      return 'primeira compra';
+    const card = line.match(/cart[aã]o\s+([^.]+?)\s*\./i);
+    if (/cart[aã]o/i.test(line)) return card ? 'cartão ' + card[1] : 'cartão';
+    if (/\bprime\b/i.test(line)) return 'Prime';
+    if (/\bapp\b/i.test(line)) return 'app';
+    return null;
+  };
+  const parseCoupon = (line) => {
+    const minimum = line.match(minimumRe)?.[0];
+    const rest = minimum ? line.replace(minimum, ' ') : line;
+    const percent = rest.match(/(\d{1,3}(?:,\d+)?)\s*%/);
+    const fixed = amount(rest);
+    if (!percent && fixed === null) return null;
+    return {
+      label: line,
+      mode: percent ? 'percent' : 'fixed',
+      value: percent ? Number(percent[1].replace(',', '.')) : fixed,
+      cap: amount(rest.match(/at[eé]\s+R\$[^%]*$/i)?.[0] || ''),
+      baseCents: priceCents,
+      eligibility: eligibilityOf(line),
+      minimumCents: minimum ? Math.round(amount(minimum) * 100) : null,
+    };
+  };
+  // An already-applied coupon is in the page price: never subtract it again. A coupon whose
+  // minimum spend is above the price does not apply. Unconditional coupons win over conditional.
+  const candidates = couponLines
+    .filter((line) => !/aplicad[oa]\b/i.test(line))
+    .map(parseCoupon)
+    .filter((c) => c && (c.minimumCents === null || priceCents >= c.minimumCents));
+  // Shopee: the coupon markup was never captured (the fixtures are reconstructed), so no
+  // structured coupon is published until a real logged-in recapture confirms it (Task 3 report).
   const pageCoupon =
-    percent || fixed
-      ? {
-          label: unconditional,
-          mode: percent ? 'percent' : 'fixed',
-          value: percent ? Number(percent[1].replace(',', '.')) : fixed,
-          cap: amount(unconditional.match(/at[eé]\s+R\$[^%]*$/i)?.[0] || ''),
-          baseCents: priceCents,
-        }
+    marketplace === 'amazon'
+      ? (candidates.find((c) => !c.eligibility) ?? candidates[0] ?? null)
       : null;
   return {
     title,

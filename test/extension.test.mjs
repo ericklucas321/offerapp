@@ -431,11 +431,16 @@ test('leitura Amazon: "De" só vale se for maior que o preço atual', (t) => {
   documentFixture(t);
   assert.equal(readProduct('amazon').oldPriceCents, null);
 });
+const couponOf = (t, promo, price = 'R$ 100,00') => {
+  documentFixture(t, { promo, price });
+  const read = readProduct('amazon');
+  return read.pageCoupon;
+};
 test('leitura Amazon: cupom da página vira texto e valor calculável, sem clicar', (t) => {
   documentFixture(t, {
     promo: 'Cupom:\nAplicar cupom de 10% Ver itens participantes | Termos',
   });
-  let read = readProduct('amazon');
+  const read = readProduct('amazon');
   assert.equal(read.couponText, 'Aplicar cupom de 10%');
   assert.deepEqual(read.pageCoupon, {
     label: 'Aplicar cupom de 10%',
@@ -443,30 +448,55 @@ test('leitura Amazon: cupom da página vira texto e valor calculável, sem clica
     value: 10,
     cap: null,
     baseCents: 10000,
+    eligibility: null,
+    minimumCents: null,
   });
-  documentFixture(t, { promo: 'Economize R$ 20 com cupom' });
-  read = readProduct('amazon');
-  assert.deepEqual(
-    [read.pageCoupon.mode, read.pageCoupon.value, read.pageCoupon.baseCents],
-    ['fixed', 20, 10000],
-  );
-  documentFixture(t, { promo: 'Aplicar cupom de 5% até R$ 30' });
-  assert.equal(readProduct('amazon').pageCoupon.cap, 30);
+  const fixed = couponOf(t, 'Economize R$ 20 com cupom');
+  assert.deepEqual([fixed.mode, fixed.value, fixed.baseCents], ['fixed', 20, 10000]);
+  assert.equal(couponOf(t, 'Aplicar cupom de 5% até R$ 30').cap, 30);
 });
-test('leitura Amazon: cupom de banco/primeira compra não vira desconto da página', (t) => {
-  documentFixture(t, {
-    promo:
-      'Faça login para resgatar. 15% off com cartão Porto Bank Mastercard. Insira o código X\nFaça login para resgatar. Salve o cupom R$10 : ABC. Válido na sua primeira compra na Amazon',
-  });
-  const read = readProduct('amazon');
-  assert.equal(read.couponText, '');
-  assert.equal(read.pageCoupon, null);
+test('leitura Amazon: cupom condicionado é publicado com a condição', (t) => {
+  const first = couponOf(
+    t,
+    'Faça login para resgatar. Economize R$20 em pedidos R$60+ cupom: CHEGUEI20. Válido na sua primeira compra na Amazon',
+  );
+  assert.deepEqual(
+    [first.mode, first.value, first.minimumCents, first.eligibility],
+    ['fixed', 20, 6000, 'primeira compra'],
+  );
+  assert.equal(
+    couponOf(
+      t,
+      'Economize R$20 em pedidos R$60+ cupom: X. Válido na sua primeira compra',
+      'R$ 50,00',
+    ),
+    null,
+  );
+  assert.equal(couponOf(t, 'Economize R$ 20 em pedidos R$100+ com cupom', 'R$ 80,00'), null);
+  const spend = couponOf(t, 'Economize R$ 20 em pedidos R$100+ com cupom', 'R$ 150,00');
+  assert.deepEqual([spend.minimumCents, spend.eligibility, spend.baseCents], [10000, null, 15000]);
+  const app = couponOf(t, 'R$20 off na primeira compra no app. Insira o código A');
+  assert.equal(app.eligibility, 'primeira compra');
+  assert.equal(couponOf(t, 'R$20 off no app. Insira o código A').eligibility, 'app');
+  assert.equal(couponOf(t, 'R$20 off para membros Prime').eligibility, 'Prime');
+  const card = couponOf(
+    t,
+    '15% off com cartão Porto Bank Mastercard. Insira o código PORTO15OFF na finalização',
+  );
+  assert.deepEqual(
+    [card.mode, card.value, card.eligibility],
+    ['percent', 15, 'cartão Porto Bank Mastercard'],
+  );
+  assert.equal(couponOf(t, '10% off com cartão de crédito').eligibility, 'cartão');
+  // An unconditional coupon wins over a conditional one listed before it.
+  const both = couponOf(t, 'R$20 off na primeira compra no app\nAplicar cupom de 5%');
+  assert.deepEqual([both.value, both.eligibility], [5, null]);
+});
+test('leitura Amazon: cupom já aplicado não vira desconto da página', (t) => {
   documentFixture(t, { promo: 'Cupom de 5% de desconto aplicado' });
-  assert.equal(readProduct('amazon').pageCoupon, null);
-  documentFixture(t, { promo: 'Aplicar cupom de 8% na primeira compra' });
-  const conditional = readProduct('amazon');
-  assert.match(conditional.couponText, /primeira compra/);
-  assert.equal(conditional.pageCoupon, null);
+  const read = readProduct('amazon');
+  assert.equal(read.pageCoupon, null);
+  assert.equal(couponOf(t, 'Cupom:'), null);
 });
 test('links: botão Texto fora da ferramenta afiliada não é acionado e link solto é ignorado', (t) => {
   const { element } = documentFixture(t);
