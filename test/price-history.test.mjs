@@ -175,10 +175,6 @@ test('addMonitor validates the product and target; disableMonitor keeps the row'
       /invalid_target/,
     );
   const m = f.platform.addMonitor({ productUrl: monitorUrl, targetCents: 5000 });
-  assert.throws(
-    () => f.platform.addMonitor({ productUrl: monitorUrl, targetCents: 4000 }),
-    /monitor_exists/,
-  );
   assert.equal(f.platform.disableMonitor(m.id).enabled, false);
   assert.equal(f.store.prepare('SELECT count(*) n FROM price_monitors').get().n, 1);
   assert.throws(() => f.platform.disableMonitor(999), /monitor_not_found/);
@@ -188,4 +184,39 @@ test('migration 11 re-runs without error', (t) => {
   const f = fixture(t);
   runMigrations(f.store.db);
   assert.equal(f.store.prepare('SELECT count(*) n FROM price_monitors').get().n, 0);
+});
+
+test('re-adding a monitor updates the target and reactivates it, keeping the id', (t) => {
+  const f = fixture(t);
+  const m = f.platform.addMonitor({ productUrl: monitorUrl, targetCents: 5000 });
+  assert.equal(
+    f.platform.addMonitor({ productUrl: monitorUrl, targetCents: 4000 }).targetCents,
+    4000,
+  );
+  f.platform.disableMonitor(m.id);
+  const again = f.platform.addMonitor({ productUrl: monitorUrl, targetCents: 3000 });
+  assert.equal(again.id, m.id);
+  assert.equal(again.enabled, true);
+  assert.equal(again.targetCents, 3000);
+  assert.equal(f.store.prepare('SELECT count(*) n FROM price_monitors').get().n, 1);
+});
+
+test('history price equals the offer price when a price condition is set', (t) => {
+  const f = fixture(t);
+  f.platform.addJob('mercadolivre', 'product', { productUrl: URL1 }, { topicId: 1 });
+  f.complete({ priceCents: 9000, priceCondition: 'Pix com 10% off' });
+  const offer = f.store.listOffers()[0];
+  assert.equal(history(f.store)[0].price_cents, offer.price_cents);
+});
+
+test('monitor lowest price is per variant of the last read', (t) => {
+  const f = fixture(t);
+  f.platform.addMonitor({ productUrl: monitorUrl, targetCents: 5000 });
+  const now = new Date(f.now()).toISOString();
+  const ins = f.store.prepare(
+    'INSERT INTO price_history(observed_at,marketplace,product_key,variant,price_cents) VALUES(?,?,?,?,?)',
+  );
+  ins.run(now, 'mercadolivre', 'MLB777000222', 'azul', 3000);
+  ins.run(new Date(f.now() + 1000).toISOString(), 'mercadolivre', 'MLB777000222', 'preto', 4500);
+  assert.equal(f.platform.monitors()[0].lowestPriceCents, 4500);
 });

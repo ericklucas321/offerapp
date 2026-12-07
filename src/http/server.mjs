@@ -20,7 +20,6 @@ const messages = {
   source_exists: 'Esta fonte já está cadastrada.',
   source_not_found: 'Fonte não encontrada.',
   invalid_target: 'Informe o preço alvo em reais, maior que zero.',
-  monitor_exists: 'Este produto já está no monitor.',
   monitor_not_found: 'Produto do monitor não encontrado.',
   invalid_request: 'Confira os campos e tente novamente.',
 };

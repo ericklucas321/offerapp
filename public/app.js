@@ -721,7 +721,7 @@ async function renderMonitor(target) {
     return;
   }
   if (settingsTab !== 'monitor') return;
-  target.innerHTML = `<div class="settings-grid"><article class="settings-card"><h2>Monitorar um produto</h2><p>O Offer confere o produto na página da loja a cada 6 horas. Quando o preço chega ao alvo e o produto está disponível, ele vira oferta e passa pelos filtros dos grupos.</p><form id="monitorForm"><label>Link do produto<input name="productUrl" type="url" required maxlength="2048" placeholder="https://..."></label><label>Preço alvo (R$)<input name="targetPrice" required inputmode="decimal" placeholder="50,00"></label><div class="form-actions"><button type="submit">Monitorar</button></div></form></article><div>${
+  target.innerHTML = `<div class="settings-grid"><article class="settings-card"><h2>Monitorar um produto</h2><p>Para reativar ou mudar o alvo, adicione o mesmo link de novo. O Offer confere o produto na página da loja a cada 6 horas. Quando o preço chega ao alvo e o produto está disponível, ele vira oferta e passa pelos filtros dos grupos.</p><form id="monitorForm"><label>Link do produto<input name="productUrl" type="url" required maxlength="2048" placeholder="https://..."></label><label>Preço alvo (R$)<input name="targetPrice" required inputmode="decimal" placeholder="50,00"></label><div class="form-actions"><button type="submit">Monitorar</button></div></form></article><div>${
     monitors.length
       ? monitors
           .map(

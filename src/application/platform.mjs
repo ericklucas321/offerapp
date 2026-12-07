@@ -4,6 +4,7 @@ import {
   extractProductKey,
   detectMarketplace,
   marketplaceLabel,
+  money,
 } from '../domain/messages.mjs';
 import { readSource, resolveStoreLink, telegramChannel } from '../infrastructure/offer-sources.mjs';
 import { observedPageFields } from '../domain/page-coupon.mjs';
@@ -13,7 +14,6 @@ import { automaticDiscardReason, checkAutomaticDelivery } from '../domain/automa
 import { NICHES, NICHES_BY_ID, classifyNiches } from '../domain/niches.mjs';
 import { scoreOffer } from '../domain/offer-score.mjs';
 import { offerPriceCents } from '../domain/group-filter.mjs';
-import { money } from '../domain/messages.mjs';
 
 const LEASE_EXPIRED = 'Tempo de leitura esgotado; a leitura será repetida.';
 const VALIDATE_EXPIRED =
@@ -1369,25 +1369,35 @@ export class Platform {
         lastPriceCents: m.last_price_cents,
         lastCheckedAt: m.last_checked_at,
         createdAt: m.created_at,
-        lowestPriceCents: this.store
-          .prepare(
-            'SELECT MIN(price_cents) AS lowest FROM price_history WHERE marketplace=? AND product_key=?',
-          )
-          .get(m.marketplace, m.product_key).lowest,
+        lowestPriceCents: this.monitorLowest(m),
       }));
   }
+  // Lowest price seen: for the variant of the last read when known, else across variants.
+  monitorLowest(m) {
+    const last = this.store
+      .prepare(
+        'SELECT variant FROM price_history WHERE marketplace=? AND product_key=? ORDER BY observed_at DESC, id DESC LIMIT 1',
+      )
+      .get(m.marketplace, m.product_key);
+    if (!last) return null;
+    return this.store.lowestPrice(m.marketplace, m.product_key, last.variant).lowest;
+  }
+  // Adding a product already watched reactivates it and updates the target.
   addMonitor({ productUrl, targetCents }) {
     requireValue(typeof productUrl === 'string' && productUrl.length <= 2048, 'invalid_url');
     const marketplace = detectMarketplace(productUrl);
     const productKey = marketplace && extractProductKey(marketplace, productUrl);
     requireValue(productKey && Object.hasOwn(STORES, marketplace), 'invalid_url');
     requireValue(Number.isSafeInteger(targetCents) && targetCents > 0, 'invalid_target');
-    requireValue(
-      !this.store
-        .prepare('SELECT 1 FROM price_monitors WHERE marketplace=? AND product_key=?')
-        .get(marketplace, productKey),
-      'monitor_exists',
-    );
+    const existing = this.store
+      .prepare('SELECT id FROM price_monitors WHERE marketplace=? AND product_key=?')
+      .get(marketplace, productKey);
+    if (existing) {
+      this.store
+        .prepare('UPDATE price_monitors SET target_cents=?,enabled=1,product_url=? WHERE id=?')
+        .run(targetCents, productUrl, existing.id);
+      return this.monitors().find((m) => m.id === existing.id);
+    }
     const r = this.store
       .prepare(
         'INSERT INTO price_monitors(marketplace,product_url,product_key,target_cents,created_at) VALUES(?,?,?,?,?)',

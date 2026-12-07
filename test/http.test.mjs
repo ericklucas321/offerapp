@@ -345,7 +345,6 @@ test('monitor: adiciona produto com preço alvo, lista e desliga sem apagar; ent
     { productUrl: 'https://exemplo.com/x', targetCents: 5000 },
     { productUrl, targetCents: 0 },
     { productUrl, targetCents: 'barato' },
-    { productUrl, targetCents: 5000 },
   ]) {
     r = await post('/api/monitors', data);
     assert.equal(r.status, 400, JSON.stringify(data));
