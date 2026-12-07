@@ -88,9 +88,9 @@ function cleanProductUrl(url) {
     return null;
   }
   const host = u.hostname.toLowerCase().replace(/^www\./, '');
-  const path = decodeURIComponent(u.pathname);
+  const path = u.pathname;
   if (isAmazon(host)) {
-    const m = path.match(/\/(?:dp|gp\/product|gp\/aw\/d|product)\/([A-Z0-9]{10})(?:[/?]|$)/i);
+    const m = path.match(/\/(?:dp|gp\/product|gp\/aw\/d|product)\/([A-Z0-9]{10})/i);
     return m ? `https://www.amazon.com.br/dp/${m[1].toUpperCase()}` : null;
   }
   if (isMercadoLivre(host)) {
@@ -105,6 +105,9 @@ function cleanProductUrl(url) {
   if (isShopee(host)) {
     const slug = path.match(/^\/[^/]*-i\.\d+\.\d+/);
     if (slug) return `https://shopee.com.br${slug[0]}`;
+    // Onde o link curto s.shopee.com.br pousa: /opaanlp/<loja>/<item>.
+    const landing = path.match(/^\/opaanlp\/(\d+)\/(\d+)/);
+    if (landing) return `https://shopee.com.br/product/${landing[1]}/${landing[2]}`;
     const prod = path.match(/^\/product\/\d+\/\d+/);
     return prod ? `https://shopee.com.br${prod[0]}` : null;
   }
@@ -151,31 +154,38 @@ async function get(url, fetchImpl) {
   return res;
 }
 
-/** Do link que a fonte entrega ao URL limpo do produto na loja. null = não é de uma das 3 lojas. */
-export async function resolveStoreLink(url, { fetchImpl = globalThis.fetch } = {}) {
-  let current = String(url ?? '').trim();
+// { url, error }: url null = não é de uma das 3 lojas; error = status HTTP ou 'network' quando a
+// página não pôde ser lida (diferente de "não é loja").
+async function resolveDetailed(start, fetchImpl) {
+  let current = String(start ?? '').trim();
   const seen = new Set();
   for (let hop = 0; hop < MAX_HOPS; hop++) {
-    if (!isStoreOrShortener(current)) return null;
+    if (!isStoreOrShortener(current)) return { url: null };
     const clean = cleanProductUrl(current);
-    if (clean) return clean;
-    if (seen.has(current)) return null;
+    if (clean) return { url: clean };
+    if (seen.has(current)) return { url: null };
     seen.add(current);
     let res, html;
     try {
       res = await get(current, fetchImpl);
-      html = res.ok === false ? '' : await res.text();
+      if (res.ok === false) return { url: null, error: res.status };
+      html = await res.text();
     } catch {
-      return null;
+      return { url: null, error: 'network' };
     }
     const landed = res.url || current;
     if (hostOf(landed) === 'mercadolivre.com.br' && /^\/social\//i.test(new URL(landed).pathname))
-      return featuredMercadoLivre(html);
+      return { url: featuredMercadoLivre(html) };
     const next = landed !== current ? landed : promobitTarget(html) || metaRefreshTarget(html);
-    if (!next) return null;
+    if (!next) return { url: null };
     current = next;
   }
-  return null;
+  return { url: null };
+}
+
+/** Do link que a fonte entrega ao URL limpo do produto na loja. null = não é de uma das 3 lojas. */
+export async function resolveStoreLink(url, { fetchImpl = globalThis.fetch } = {}) {
+  return (await resolveDetailed(url, fetchImpl)).url;
 }
 
 // Baseado em pega-oferta (MIT): src/lib/telegram-publico.ts
@@ -224,20 +234,36 @@ async function readPromobit(html, fetchImpl) {
     seen.add(m[1]);
     const published = html.slice(m.index, m.index + 1500).match(/"offerPublished":"([^"]+)"/)?.[1];
     const t = Date.parse(published ?? '');
-    offers.push({ id: m[1], postedAt: Number.isNaN(t) ? '' : new Date(t).toISOString() });
-    if (offers.length >= MAX_LINKS) break;
+    offers.push({ id: m[1], time: Number.isNaN(t) ? 0 : t });
   }
+  // Mais novas primeiro (sort estável: sem data, vale a ordem da página).
+  offers.sort((a, b) => b.time - a.time);
   const out = [];
   const found = new Set();
+  let attempts = 0;
+  let failures = 0;
+  let status = '';
   // Uma consulta por vez: o Promobit bloqueia quem abre muitos links seguidos.
-  for (const offer of offers) {
-    const store = await resolveStoreLink(`https://www.promobit.com.br/Redirect/to/${offer.id}/`, {
+  for (const offer of offers.slice(0, MAX_LINKS)) {
+    attempts++;
+    const r = await resolveDetailed(
+      `https://www.promobit.com.br/Redirect/to/${offer.id}/`,
       fetchImpl,
-    });
-    if (!store || found.has(store)) continue;
-    found.add(store);
-    out.push({ url: store, postedAt: offer.postedAt });
+    );
+    if (r.error) {
+      failures++;
+      status = String(r.error);
+      if (r.error === 429) break; // recuo simples: a próxima leitura tenta de novo
+      continue;
+    }
+    if (!r.url || found.has(r.url)) continue;
+    found.add(r.url);
+    out.push({ url: r.url, postedAt: offer.time ? new Date(offer.time).toISOString() : '' });
   }
+  if (!out.length && attempts && failures === attempts)
+    throw new Error(
+      `Promobit recusou a leitura (${status === 'network' ? 'sem resposta' : status}).`,
+    );
   return out;
 }
 

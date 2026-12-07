@@ -178,8 +178,9 @@ test('readSource resolves Promobit category offers through the redirect page', a
     { fetchImpl },
   );
   assert.equal(links.length, 9);
-  assert.equal(links[0].url, 'https://www.amazon.com.br/dp/B0FGDKYGFS');
-  assert.equal(links[1].url, 'https://www.amazon.com.br/dp/B000000001');
+  const urls = links.map((l) => l.url);
+  assert.ok(urls.includes('https://www.amazon.com.br/dp/B0FGDKYGFS'));
+  assert.ok(urls.includes('https://www.amazon.com.br/dp/B000000001'));
   assert.ok(links.every((l) => !l.url.includes('tag=') && !Number.isNaN(Date.parse(l.postedAt))));
   assert.equal(fetchImpl.calls.length, 11);
 });
@@ -199,4 +200,83 @@ test('migration 10 seeds Promobit sources from the niches, disabled, and is idem
   runMigrations(store.db);
   assert.equal(rows().length, expected.length);
   assert.equal(rows()[0].enabled, 1);
+});
+
+test('readSource reports a blocked Promobit instead of returning an empty list', async () => {
+  const ids = [...new Set([...PROMOBIT.matchAll(/"offerId":(\d+)/g)].map((m) => m[1]))];
+  const routes = { 'https://www.promobit.com.br/c/': { html: PROMOBIT } };
+  for (const id of ids) routes[`https://www.promobit.com.br/Redirect/to/${id}/`] = { status: 429 };
+  const fetchImpl = fakeFetch(routes);
+  await assert.rejects(
+    readSource({ kind: 'promobit', address: 'https://www.promobit.com.br/c/' }, { fetchImpl }),
+    /Promobit recusou a leitura \(429\)/,
+  );
+  assert.equal(fetchImpl.calls.length, 2, 'para no primeiro 429');
+});
+
+test('readSource keeps store links when other Promobit offers are not stores', async () => {
+  const ids = [...new Set([...PROMOBIT.matchAll(/"offerId":(\d+)/g)].map((m) => m[1]))];
+  const page = (l) => `<script>var l = '${l}';</script>`;
+  const routes = { 'https://www.promobit.com.br/c/': { html: PROMOBIT } };
+  for (const id of ids)
+    routes[`https://www.promobit.com.br/Redirect/to/${id}/`] = {
+      html: page('https://www.kabum.com.br/p/1'),
+    };
+  routes[`https://www.promobit.com.br/Redirect/to/${ids[0]}/`] = {
+    html: page('https://www.amazon.com.br/dp/B0FGDKYGFS?tag=x'),
+  };
+  const links = await readSource(
+    { kind: 'promobit', address: 'https://www.promobit.com.br/c/' },
+    { fetchImpl: fakeFetch(routes) },
+  );
+  assert.equal(links.length, 1);
+  assert.equal(links[0].url, 'https://www.amazon.com.br/dp/B0FGDKYGFS');
+});
+
+test('readSource takes the 10 newest Promobit offers by publication date', async () => {
+  const html = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    .map(
+      (n) =>
+        `{"offerId":${n},"offerPublished":"2026-12-0${n < 10 ? n : 9}T${10 + (n % 10)}:00:00-0300"}`,
+    )
+    .join('');
+  const fetchImpl = fakeFetch({ 'https://www.promobit.com.br/c/': { html } });
+  await assert.rejects(
+    readSource({ kind: 'promobit', address: 'https://www.promobit.com.br/c/' }, { fetchImpl }),
+  );
+  // First request after the page is the newest offer (id 9 day 09 at 19h; ties keep page order).
+  assert.equal(fetchImpl.calls[1], 'https://www.promobit.com.br/Redirect/to/9/');
+});
+
+test('malformed links do not abort a read and Shopee landing pages become product URLs', async () => {
+  assert.equal(
+    await resolveStoreLink('https://www.amazon.com.br/dp/B0FGDKYGFS%zz?x=%', {
+      fetchImpl: fakeFetch({}),
+    }),
+    'https://www.amazon.com.br/dp/B0FGDKYGFS',
+  );
+  const fetchImpl = fakeFetch({
+    'https://s.shopee.com.br/AAA': {
+      url: 'https://shopee.com.br/opaanlp/344381236/23293788558?__mobile__=1&utm_source=an_1',
+    },
+  });
+  assert.equal(
+    await resolveStoreLink('https://s.shopee.com.br/AAA', { fetchImpl }),
+    'https://shopee.com.br/product/344381236/23293788558',
+  );
+  assert.equal(
+    await resolveStoreLink('https://shopee.com.br/Fone%20Gamer-i.1.2%', { fetchImpl }),
+    'https://shopee.com.br/Fone%20Gamer-i.1.2',
+  );
+  const links = await readSource(
+    { kind: 'telegram', address: 'canal' },
+    {
+      fetchImpl: fakeFetch({
+        'https://t.me/s/canal': {
+          html: '<div class="tgme_widget_message_wrap" data-post="canal/5"><div class="tgme_widget_message_text js-message_text"><a href="https://www.amazon.com.br/dp/B0FGDKYGFS%zz">a</a></div><time datetime="2026-12-07T10:00:00+00:00"></time>',
+        },
+      }),
+    },
+  );
+  assert.equal(links.length, 1);
 });
