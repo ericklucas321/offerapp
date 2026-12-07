@@ -749,3 +749,40 @@ test('adicionar fonte valida o canal e nasce desligada', (t) => {
   assert.throws(() => platform.addSource({ kind: 'telegram', address: 'canal' }), /source_exists/);
   assert.equal(platform.sources().find((x) => x.id === s.id).label, '@canal');
 });
+
+test('reler a oferta sem fonte não perde o nicho da fonte', async (t) => {
+  const { platform, store, complete, advance } = fixture(t);
+  telegramSource(platform, { niche: 'casa' });
+  await platform.readSources({
+    fetchImpl: sourceFetch({ 'https://t.me/s/canal': { html: tgPost(1, ML1) } }),
+  });
+  complete({ title: 'Fone bluetooth sem fio' });
+  assert.ok(JSON.parse(store.listOffers()[0].niches).includes('casa'));
+  advance(1000);
+  platform.addJob('mercadolivre', 'product', { productUrl: ML1 }, { topicId: 1 });
+  complete({ title: 'Fone bluetooth sem fio' });
+  const niches = JSON.parse(store.listOffers()[0].niches);
+  assert.ok(niches.includes('casa') && niches.includes('tech'), niches.join());
+});
+
+test('erro inesperado da fonte vira mensagem em português; job sem productUrl não derruba a leitura', async (t) => {
+  const { platform, store } = fixture(t);
+  const s = telegramSource(platform);
+  store
+    .prepare(
+      "INSERT INTO browser_jobs(marketplace,kind,payload,created_at) VALUES('mercadolivre','product','{}','2026-11-02')",
+    )
+    .run();
+  const fetchImpl = sourceFetch({ 'https://t.me/s/canal': { html: tgPost(1, ML1) } });
+  assert.deepEqual(await platform.readSources({ fetchImpl }), { jobs: 1 });
+  store.prepare('UPDATE offer_sources SET last_read_at=NULL').run();
+  store.prepare("UPDATE browser_jobs SET state='done'").run();
+  const boom = async () => {
+    throw new TypeError('SQLITE_ERROR: no such column');
+  };
+  await platform.readSources({ fetchImpl: boom });
+  assert.equal(
+    store.prepare('SELECT last_error FROM offer_sources WHERE id=?').get(s.id).last_error,
+    'Erro inesperado ao ler a fonte.',
+  );
+});

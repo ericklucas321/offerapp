@@ -1071,12 +1071,8 @@ export class Platform {
       this.store.updateCapturePrice(offer.id, evidence);
       this.storeNichesAndScore(
         this.store.getOffer(offer.id),
-        // A refresh keeps what the offer already carries (it has no source of its own).
-        requestedPayload.sourceId
-          ? sourceNiches
-          : job.kind === 'refresh'
-            ? parse(offer.niches)
-            : [],
+        // Never drop a niche the offer already has (e.g. the one its source gave it).
+        [...sourceNiches, ...parse(offer.niches)],
       );
       if (
         previous &&
@@ -1391,9 +1387,14 @@ export class Platform {
         try {
           jobs += await this.queueSourceLinks(source, fetchImpl);
         } catch (e) {
-          error = String(e?.message || 'Falha ao ler a fonte.');
-          if (/fetch failed|timeout|aborted/i.test(error))
-            error = 'Não foi possível acessar a fonte.';
+          const message = String(e?.message ?? '');
+          error = /^(A fonte respondeu|Canal do Telegram|Promobit recusou|Tipo de fonte)/.test(
+            message,
+          )
+            ? message
+            : /fetch failed|timeout|aborted|ECONN|ENOTFOUND|network/i.test(message)
+              ? 'Não foi possível acessar a fonte.'
+              : 'Erro inesperado ao ler a fonte.';
         }
         this.store
           .prepare('UPDATE offer_sources SET last_read_at=?,last_error=? WHERE id=?')
@@ -1418,7 +1419,10 @@ export class Platform {
           "SELECT payload FROM browser_jobs WHERE marketplace=? AND kind='product' AND state IN ('pending','running')",
         )
         .all(marketplace)
-        .some((j) => extractProductKey(marketplace, JSON.parse(j.payload).productUrl) === key);
+        .some((j) => {
+          const u = JSON.parse(j.payload).productUrl;
+          return typeof u === 'string' && extractProductKey(marketplace, u) === key;
+        });
       const recent = this.store
         .prepare(
           'SELECT observed_at FROM platform_observations WHERE marketplace=? AND product_key=?',

@@ -728,7 +728,7 @@ async function renderSources(target) {
       ? sources
           .map(
             (s) =>
-              `<article class="settings-card"><div class="card-heading"><h3>${esc(s.label)}</h3><span class="badge ${s.enabled ? '' : 'neutral'}">${s.enabled ? 'Ligada' : 'Desligada'}</span></div><p class="muted">${s.kind === 'promobit' ? 'Promobit' : 'Telegram'}${s.niche ? ' · ' + esc(s.niche) : ''}</p><small>Última leitura: ${s.lastReadAt ? esc(date(s.lastReadAt)) : 'ainda não lida'}</small>${s.lastError ? `<p class="inline-error">${esc(s.lastError)}</p>` : ''}<div class="form-actions"><button class="secondary small" data-source-toggle="${s.id}" data-enabled="${s.enabled ? '0' : '1'}">${s.enabled ? 'Desligar' : 'Ligar'}</button></div></article>`,
+              `<article class="settings-card"><div class="card-heading"><h3>${esc(s.label)}</h3><span class="badge ${s.enabled ? '' : 'neutral'}">${s.enabled ? 'Ligada' : 'Desligada'}</span></div><p class="muted">${s.kind === 'promobit' ? 'Promobit' : 'Telegram'}${s.niche ? ' · ' + esc((view.platform?.niches || []).find((n) => n.id === s.niche)?.label || s.niche) : ''}</p><small>Última leitura: ${s.lastReadAt ? esc(date(s.lastReadAt)) : 'ainda não lida'}</small>${s.lastError ? `<p class="inline-error">${esc(s.lastError)}</p>` : ''}<div class="form-actions"><button class="secondary small" data-source-toggle="${s.id}" data-enabled="${s.enabled ? '0' : '1'}">${s.enabled ? 'Desligar' : 'Ligar'}</button></div></article>`,
           )
           .join('')
       : empty('Nenhuma fonte ainda.', 'Adicione um canal público do Telegram.')
