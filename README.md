@@ -35,7 +35,7 @@ Instalação nova começa pausada. Ao reiniciar, o aplicativo mantém o estado e
 ## Regras do envio
 
 - Preço, estoque e link afiliado vêm do navegador e são lidos de novo antes de cada envio.
-- O título precisa conter as palavras-chave do tema, a loja precisa estar no tema e o preço dentro da faixa.
+- Cada grupo escolhe seus nichos, lojas, faixa de preço, desconto mínimo e nota mínima. A oferta só vai para o grupo que ela atende; sem nichos marcados, o grupo aceita todos. Quando o grupo descarta uma oferta, o motivo aparece (fora do nicho, loja, faixa de preço, desconto ou nota).
 - Aumento de preço ou mudança de condição cancela o agendamento; a oferta é reavaliada com os dados atuais. Queda de preço com a mesma condição atualiza a mensagem.
 - Cada grupo tem horário e intervalo próprios. Não há teto diário de publicações.
 - O mesmo produto e variante só podem se repetir no grupo após 72 horas, salvo queda adicional de 10%.

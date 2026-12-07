@@ -26,14 +26,20 @@ export function offerDiscount(offer) {
 }
 
 // Niches and score are stored when the offer is created; offers older than that
-// (niches '[]', score NULL) are worked out here from the title and price fields.
+// (niches '[]', empty score detail) are worked out here from the title and price fields.
 export function offerNiches(offer) {
   const stored = list(offer.niches);
   return stored.length ? stored : classifyNiches(offer.title);
 }
 
 export function offerScore(offer) {
-  if (offer.score !== null && offer.score !== undefined) return offer.score;
+  // Offers saved before scoring have score 0 and an empty detail (nothing writes the detail
+  // yet, so a stored non-zero score is trusted): work the score out now.
+  const unscored =
+    offer.score === null ||
+    offer.score === undefined ||
+    (offer.score === 0 && (offer.score_detail === '' || offer.score_detail === '{}'));
+  if (!unscored) return offer.score;
   return scoreOffer({
     title: offer.title,
     marketplace: offer.marketplace,

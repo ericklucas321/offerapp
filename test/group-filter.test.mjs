@@ -65,6 +65,17 @@ test('desconto usa o preço final e nota mínima barra ofertas fracas', () => {
     'Nota 30 (mínimo 50)',
   );
 });
+test('oferta antiga (nota 0, detalhe vazio) tem a nota calculada na hora', () => {
+  const reason = groupDiscardReason(
+    group({ min_score: 99 }),
+    offer({ score: 0, score_detail: '{}', niches: '[]', image_url: '' }),
+  );
+  assert.match(reason, /^Nota [1-9]\d* \(mínimo 99\)$/);
+  assert.equal(
+    groupDiscardReason(group({ min_score: 50 }), offer({ score: 80, score_detail: '{}' })),
+    null,
+  );
+});
 test('oferta sem nota guardada tem a nota calculada na hora', () => {
   const reason = groupDiscardReason(
     group({ min_score: 99 }),
@@ -94,7 +105,6 @@ function downgrade(store) {
   for (const c of GROUP_COLUMNS)
     store.prepare(`ALTER TABLE destination_groups DROP COLUMN ${c}`).run();
   store.prepare('ALTER TABLE offers DROP COLUMN niches').run();
-  store.prepare('ALTER TABLE offers DROP COLUMN score').run();
   store.prepare('DELETE FROM schema_migrations WHERE version=9').run();
 }
 const addTopic = (store, t) =>
@@ -128,10 +138,26 @@ test('migração 9 leva faixa e lojas do tema para o grupo e mantém o tema', ()
     assert.equal(g1.max_cents, null);
     assert.deepEqual(JSON.parse(g1.stores), ['mercadolivre', 'amazon']);
     assert.equal(g1.min_discount, 20);
-    assert.equal(g1.niches, '[]');
+    assert.ok(JSON.parse(g1.niches).includes('casa'));
     const g2 = migrated.prepare("SELECT * FROM destination_groups WHERE id='g2'").get();
     assert.deepEqual(JSON.parse(g2.stores), ['mercadolivre', 'amazon', 'shopee']);
+    assert.equal(g2.niches, '[]');
     assert.equal(migrated.prepare('SELECT count(*) AS n FROM topics').get().n, 1);
+  }));
+
+test('migração 9: tema sem palavra classificável deixa o grupo sem nicho', () =>
+  withStore((store, reopen) => {
+    store.prepare("INSERT INTO destination_groups(id,name) VALUES('g1','G1')").run();
+    addTopic(store, {
+      keywords: ['zzqx wvut'],
+      min_cents: 0,
+      max_cents: null,
+      stores: ['amazon'],
+      group_ids: ['g1'],
+    });
+    downgrade(store);
+    const g1 = reopen().prepare("SELECT niches FROM destination_groups WHERE id='g1'").get();
+    assert.equal(g1.niches, '[]');
   }));
 
 test('migração 9 com dois temas no grupo usa a faixa mais larga e a união das lojas', () =>
@@ -163,8 +189,20 @@ test('migração 9 repetida não falha nem desfaz o que o usuário escolheu', ()
     store
       .prepare("INSERT INTO destination_groups(id,name,min_discount) VALUES('g1','G1',35)")
       .run();
+    store.prepare("UPDATE destination_groups SET niches='[\"moda\"]' WHERE id='g1'").run();
+    addTopic(store, {
+      keywords: ['air fryer'],
+      min_cents: 0,
+      max_cents: null,
+      stores: ['amazon'],
+      group_ids: ['g1'],
+    });
     store.prepare('DELETE FROM schema_migrations WHERE version=9').run();
     const again = reopen();
+    assert.equal(
+      again.prepare("SELECT niches FROM destination_groups WHERE id='g1'").get().niches,
+      '["moda"]',
+    );
     assert.equal(
       again.prepare("SELECT min_discount FROM destination_groups WHERE id='g1'").get().min_discount,
       35,

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { RULES } from '../domain/rules.mjs';
 import { CAPTURE_PROTOCOL } from '../shared/capture-contract.mjs';
 const messages = {
-  link_topic_required: 'Escolha um tema ativo para o link.',
+  link_topic_required: 'Escolha um termo extra de busca ativo para o link.',
   link_store_not_ready: 'Valide a conexão desta loja em Configurações antes de adicionar o link.',
   invalid_whatsapp_group: 'Escolha um grupo da conta conectada.',
   whatsapp_not_connected: 'Conecte o WhatsApp em Configurações.',

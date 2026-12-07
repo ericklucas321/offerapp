@@ -1,6 +1,6 @@
 import { extractProductKey } from '../domain/messages.mjs';
 import { priceInTopic } from '../domain/automatic.mjs';
-import { NICHES } from '../domain/niches.mjs';
+import { NICHES, classifyNiches } from '../domain/niches.mjs';
 import { inTransaction } from './migrations.mjs';
 function migratePlatform(db) {
   db.exec(`
@@ -234,6 +234,13 @@ function groupFilters(db) {
   for (const group of db.prepare('SELECT id FROM destination_groups').all()) {
     const mine = topics.filter((t) => JSON.parse(t.group_ids).includes(group.id));
     if (!mine.length) continue;
+    // Groups inherit the niches their topics' keywords point to; none found keeps '[]' (accept all).
+    const niches = [...new Set(mine.flatMap((t) => JSON.parse(t.keywords)).flatMap(classifyNiches))];
+    if (niches.length)
+      db.prepare('UPDATE destination_groups SET niches=? WHERE id=?').run(
+        JSON.stringify(niches),
+        group.id,
+      );
     const stores = [...new Set(mine.flatMap((t) => JSON.parse(t.stores)))];
     const max = mine.some((t) => t.max_cents === null)
       ? null

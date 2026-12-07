@@ -265,7 +265,7 @@ export function readProduct(marketplace) {
     return m ? Number(m[1].replaceAll('.', '') + '.' + (m[2] || '0')) : null;
   };
   const minimumRe =
-    /(?:em\s+pedidos?(?:\s+de)?|acima\s+de|a\s+partir\s+de|pedido\s+m[ií]n\.?|m[ií]n\.?|m[ií]nimo\s+de)\s*R\$\s*(?:\d{1,3}(?:\.\d{3})+|\d+)(?:,\d{1,2})?\+?/i;
+    /(?:em\s+pedidos?(?:\s+de)?|compras?\s+(?:acima\s+)?de|acima\s+de|a\s+partir\s+de|pedido\s+m[ií]n\.?|m[ií]n\.?|m[ií]nimo\s+de)\s*R\$\s*(?:\d{1,3}(?:\.\d{3})+|\d+)(?:,\d{1,2})?\+?/i;
   const eligibilityOf = (line) => {
     if (/primeira\s+compra|1[ºo]\s+pedido|novo\s+usu[aá]rio|novos\s+clientes/i.test(line))
       return 'primeira compra';
@@ -277,6 +277,8 @@ export function readProduct(marketplace) {
   };
   const parseCoupon = (line) => {
     const minimum = line.match(minimumRe)?.[0];
+    // Two amounts and no recognized minimum: the second one is probably an unread condition.
+    if (!minimum && (line.match(/R\$/g) || []).length >= 2) return null;
     const rest = minimum ? line.replace(minimum, ' ') : line;
     const percent = rest.match(/(\d{1,3}(?:,\d+)?)\s*%/);
     const fixed = amount(rest);

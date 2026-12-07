@@ -492,6 +492,15 @@ test('leitura Amazon: cupom condicionado é publicado com a condição', (t) => 
   const both = couponOf(t, 'R$20 off na primeira compra no app\nAplicar cupom de 5%');
   assert.deepEqual([both.value, both.eligibility], [5, null]);
 });
+test('leitura Amazon: cupom com mínimo "compras de" ou duas quantias não vira preço', (t) => {
+  assert.equal(couponOf(t, 'R$ 20 off em compras de R$ 150', 'R$ 100,00'), null);
+  const ok = couponOf(t, 'R$ 20 off em compras de R$ 150', 'R$ 200,00');
+  assert.deepEqual([ok.value, ok.minimumCents], [20, 15000]);
+  assert.equal(couponOf(t, 'R$ 20 off em compras de R$ 150', 'R$ 200,00').mode, 'fixed');
+  assert.equal(couponOf(t, 'R$ 20 off válido para gastos R$ 150 ou mais', 'R$ 200,00'), null);
+  documentFixture(t, { promo: 'R$ 20 off válido para gastos R$ 150 ou mais', price: 'R$ 200,00' });
+  assert.match(readProduct('amazon').couponText, /R\$ 20 off/);
+});
 test('leitura Amazon: cupom já aplicado não vira desconto da página', (t) => {
   documentFixture(t, { promo: 'Cupom de 5% de desconto aplicado' });
   const read = readProduct('amazon');
