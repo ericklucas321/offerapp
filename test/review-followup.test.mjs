@@ -95,7 +95,9 @@ for (const state of ['sent', 'uncertain']) {
 for (const change of [{ priceCents: 11000 }, { priceCondition: 'Boleto' }]) {
   test(`atualização após envio parcial cria revisão e só reagenda o destino restante: ${JSON.stringify(change)}`, (t) => {
     const { store, platform, policy, product, observation } = fixture(t);
-    store.prepare(`UPDATE topics SET group_ids='["123@g.us","456@g.us"]'`).run();
+    store
+      .prepare(`UPDATE destination_groups SET stores='["mercadolivre"]' WHERE id='456@g.us'`)
+      .run();
     const original = product({}, { productUrl });
     platform.automation.tick();
     const first = store.listDeliveries().find((d) => d.destination === '123@g.us');
@@ -133,7 +135,9 @@ for (const change of [{ priceCents: 11000 }, { priceCondition: 'Boleto' }]) {
 
 test('atualizações antigas canceladas não criam revisões sucessoras', (t) => {
   const { store, platform, product, observation } = fixture(t);
-  store.prepare(`UPDATE topics SET group_ids='["123@g.us","456@g.us"]'`).run();
+  store
+    .prepare(`UPDATE destination_groups SET stores='["mercadolivre"]' WHERE id='456@g.us'`)
+    .run();
   const original = product({}, { productUrl });
   platform.automation.tick();
   const sent = store.listDeliveries().find((d) => d.destination === '123@g.us');

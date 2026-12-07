@@ -1,4 +1,4 @@
-import { automaticTopic } from '../domain/automatic.mjs';
+import { automaticDiscardReason } from '../domain/automatic.mjs';
 import { publicationWindow } from '../domain/rules.mjs';
 export class AutomaticPublication {
   constructor({ store, policy, platform, now = Date.now, publisherReady = () => false }) {
@@ -23,8 +23,8 @@ export class AutomaticPublication {
         )
         .all();
       for (const offer of candidates) {
-        const topic = automaticTopic(this.store, offer, group.id);
-        if (!topic || !this.policy.ready(offer, group.id).allowed) continue;
+        if (automaticDiscardReason(group, offer) || !this.policy.ready(offer, group.id).allowed)
+          continue;
         if (
           this.store
             .prepare(
@@ -45,7 +45,6 @@ export class AutomaticPublication {
           this.store.event('automatic_offer_scheduled', offer.id, {
             deliveryId: delivery.id,
             destination: group.id,
-            topicId: topic.id,
           });
         });
         break;

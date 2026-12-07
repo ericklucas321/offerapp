@@ -12,7 +12,9 @@ import { fixture, GROUPS } from './helpers.mjs';
 const NOW = Date.parse('2026-11-02T15:00:00Z');
 const url = 'https://produto.mercadolivre.com.br/MLB-123456789-cafeteira';
 const bothGroups = (store) =>
-  store.prepare(`UPDATE topics SET group_ids='["123@g.us","456@g.us"]'`).run();
+  store
+    .prepare(`UPDATE destination_groups SET stores='["mercadolivre"]' WHERE id='456@g.us'`)
+    .run();
 
 test('migração preserva tabela de lotes arquivada sem colisão com as tabelas novas', (t) => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'offer-legacy-batches-'));
@@ -338,12 +340,17 @@ test('Amazon e Shopee usam o mesmo fluxo, mantendo identidade e vínculo da pró
       minCents: 100,
       maxCents: 20000,
     });
+    platform.saveGroup({ id: '123@g.us', stores: [marketplace] }, GROUPS);
     platform.addLink({ productUrl, topicId: 1 });
     complete({ affiliateUrl });
     const offer = store.listOffers()[0];
     assert.equal(offer.marketplace, marketplace);
     platform.automation.tick();
-    assert.equal(store.listDeliveries().length, 1, marketplace);
+    assert.equal(
+      store.listDeliveries().filter((d) => d.destination === '123@g.us').length,
+      1,
+      marketplace,
+    );
   }
 });
 

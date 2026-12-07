@@ -205,6 +205,47 @@ function pageCouponColumn(db) {
   if (!has) db.exec("ALTER TABLE offers ADD COLUMN page_coupon TEXT NOT NULL DEFAULT ''");
 }
 
+// Version 9: the group chooses niches, stores, price range, minimum discount and score.
+// Existing topics lend their price range and stores to the groups they served (widest range,
+// union of stores); the topics stay in their table, now only as extra search terms.
+function groupFilters(db) {
+  const has = (table, column) =>
+    db
+      .prepare(`PRAGMA table_info(${table})`)
+      .all()
+      .some((c) => c.name === column);
+  const groupColumns = [
+    ['niches', "TEXT NOT NULL DEFAULT '[]'"],
+    ['stores', `TEXT NOT NULL DEFAULT '["mercadolivre","amazon","shopee"]'`],
+    ['min_cents', 'INTEGER NOT NULL DEFAULT 0'],
+    ['max_cents', 'INTEGER'],
+    ['min_discount', 'INTEGER NOT NULL DEFAULT 20'],
+    ['min_score', 'INTEGER NOT NULL DEFAULT 0'],
+  ];
+  const fresh = groupColumns.filter(([name]) => !has('destination_groups', name));
+  for (const [name, type] of fresh)
+    db.exec(`ALTER TABLE destination_groups ADD COLUMN ${name} ${type}`);
+  if (!has('offers', 'niches'))
+    db.exec("ALTER TABLE offers ADD COLUMN niches TEXT NOT NULL DEFAULT '[]'");
+  if (!has('offers', 'score')) db.exec('ALTER TABLE offers ADD COLUMN score INTEGER');
+  if (!fresh.length) return;
+  const topics = db.prepare('SELECT * FROM topics WHERE enabled=1 ORDER BY id').all();
+  for (const group of db.prepare('SELECT id FROM destination_groups').all()) {
+    const mine = topics.filter((t) => JSON.parse(t.group_ids).includes(group.id));
+    if (!mine.length) continue;
+    const stores = [...new Set(mine.flatMap((t) => JSON.parse(t.stores)))];
+    const max = mine.some((t) => t.max_cents === null)
+      ? null
+      : Math.max(...mine.map((t) => t.max_cents));
+    db.prepare('UPDATE destination_groups SET min_cents=?,max_cents=?,stores=? WHERE id=?').run(
+      Math.min(...mine.map((t) => t.min_cents)),
+      max,
+      JSON.stringify(stores),
+      group.id,
+    );
+  }
+}
+
 // Ordered migrations after the base schema. Each runs once, in its own transaction, and is
 // recorded in schema_migrations. Add new ones at the end.
 const MIGRATIONS = [
@@ -214,6 +255,7 @@ const MIGRATIONS = [
   { version: 6, up: migrateRebuiltReads },
   { version: 7, up: readIndexes },
   { version: 8, up: pageCouponColumn },
+  { version: 9, up: groupFilters },
 ];
 // The store copies the database before applying anything newer than what it holds.
 export const SCHEMA_VERSION = MIGRATIONS.at(-1).version;

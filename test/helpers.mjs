@@ -29,7 +29,20 @@ export function fixture(t, { now: start = Date.parse('2026-11-02T15:00:00Z') } =
     now: () => now,
     publisherReady: () => connected,
   });
-  for (const g of GROUPS) platform.saveGroup({ ...g, intervalMinutes: 5 }, GROUPS);
+  // The first group takes the Mercado Livre offers; the second takes only Amazon until a test opens it.
+  GROUPS.forEach((g, i) =>
+    platform.saveGroup(
+      {
+        ...g,
+        intervalMinutes: 5,
+        minDiscount: 0,
+        stores: i ? ['amazon'] : ['mercadolivre'],
+        minCents: 100,
+        maxCents: 20000,
+      },
+      GROUPS,
+    ),
+  );
   platform.saveTopic({
     name: 'Casa',
     keywords: ['cafeteira'],

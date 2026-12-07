@@ -25,17 +25,19 @@ test('operação pausada não agenda; ativa agenda uma entrega por grupo do tema
   assert.equal(platform.status().operationActive, true);
 });
 
-test('automático respeita faixa, tema, título e origem da oferta', (t) => {
+test('automático respeita nicho, faixa e origem do grupo, e não exige tema', (t) => {
   const { store, platform, product } = fixture(t);
+  store.prepare(`UPDATE destination_groups SET niches='["tech"]' WHERE id='123@g.us'`).run();
   product({ title: 'Geladeira nova' });
   platform.automation.tick();
   assert.equal(store.listDeliveries().length, 0);
-  const offer = product();
-  store.prepare('UPDATE topics SET max_cents=5000 WHERE id=1').run();
+  store.prepare(`UPDATE destination_groups SET niches='["casa"]' WHERE id='123@g.us'`).run();
+  product();
+  store.prepare("UPDATE destination_groups SET max_cents=5000 WHERE id='123@g.us'").run();
   platform.automation.tick();
   assert.equal(store.listDeliveries().length, 0);
-  store.prepare('UPDATE topics SET max_cents=20000 WHERE id=1').run();
-  store.prepare("UPDATE offers SET source='manual' WHERE id=?").run(offer.id);
+  store.prepare("UPDATE destination_groups SET max_cents=20000 WHERE id='123@g.us'").run();
+  store.prepare("UPDATE offers SET source='manual'").run();
   platform.automation.tick();
   assert.equal(store.listDeliveries().length, 0);
 });
@@ -60,10 +62,10 @@ test('regras alteradas cancelam na verificação final e a oferta volta a ser av
   product();
   platform.automation.tick();
   const job = store.nextDelivery();
-  store.prepare('UPDATE topics SET enabled=0 WHERE id=1').run();
+  store.prepare("UPDATE destination_groups SET max_cents=50 WHERE id='123@g.us'").run();
   assert.equal(policy.preflight(job).allowed, false);
   assert.equal(store.listDeliveries()[0].state, 'cancelled');
-  store.prepare('UPDATE topics SET enabled=1 WHERE id=1').run();
+  store.prepare("UPDATE destination_groups SET max_cents=20000 WHERE id='123@g.us'").run();
   platform.automation.tick();
   assert.equal(store.listDeliveries().filter((d) => d.state === 'queued').length, 1);
 });
@@ -177,11 +179,12 @@ test('link + tema passa pela mesma leitura e chega à fila sem segunda aprovaç�
   assert.equal(link.title, 'Cafeteira italiana');
 });
 
-test('link não contorna palavras-chave, faixa de preço, loja nem estoque do tema', (t) => {
+test('link não contorna nicho, faixa de preço nem estoque do grupo', (t) => {
   const { store, platform, complete } = fixture(t);
+  store.prepare(`UPDATE destination_groups SET niches='["casa"]' WHERE id='123@g.us'`).run();
   const url = (n) => `https://produto.mercadolivre.com.br/MLB-55555555${n}-produto`;
   platform.addLink({ productUrl: url(1), topicId: 1 });
-  complete({ title: 'Geladeira frost free' });
+  complete({ title: 'Notebook gamer Dell' });
   platform.addLink({ productUrl: url(2), topicId: 1 });
   complete({ priceCents: 50000 });
   platform.addLink({ productUrl: url(3), topicId: 1 });
@@ -193,8 +196,8 @@ test('link não contorna palavras-chave, faixa de preço, loja nem estoque do te
     links.map((l) => l.state),
     ['blocked', 'blocked', 'blocked'],
   );
-  assert.match(links[2].detail, /Fora do tema/);
-  assert.match(links[1].detail, /fora da faixa do tema/);
+  assert.match(links[2].detail, /Fora do nicho do grupo/);
+  assert.match(links[1].detail, /fora da faixa do grupo/);
   assert.equal(links[0].detail, 'Produto indisponível na página');
   assert.throws(
     () =>

@@ -3,13 +3,15 @@ import {
   normalizeOfferInput,
   extractProductKey,
   detectMarketplace,
-  money,
   marketplaceLabel,
 } from '../domain/messages.mjs';
 import { observedPageFields } from '../domain/page-coupon.mjs';
 import { repeatAllowed } from '../domain/rules.mjs';
 import { AutomaticPublication } from './automatic-publication.mjs';
-import { automaticTopic, checkAutomaticDelivery } from '../domain/automatic.mjs';
+import { automaticDiscardReason, checkAutomaticDelivery } from '../domain/automatic.mjs';
+import { NICHES_BY_ID, classifyNiches } from '../domain/niches.mjs';
+import { scoreOffer } from '../domain/offer-score.mjs';
+import { offerPriceCents } from '../domain/group-filter.mjs';
 
 const LEASE_EXPIRED = 'Tempo de leitura esgotado; a leitura será repetida.';
 const VALIDATE_EXPIRED =
@@ -96,7 +98,10 @@ export class Platform {
     });
   }
   groups() {
-    return this.store.prepare('SELECT * FROM destination_groups ORDER BY name').all();
+    return this.store
+      .prepare('SELECT * FROM destination_groups ORDER BY name')
+      .all()
+      .map((r) => ({ ...r, niches: parse(r.niches), stores: parse(r.stores) }));
   }
   topics() {
     return this.store
@@ -119,17 +124,45 @@ export class Platform {
     );
     requireValue(typeof enabled === 'boolean');
     const previous = this.groups().find((g) => g.id === input.id);
+    // Filters not sent keep what the group already had.
+    const pick = (key, column, fallback) =>
+      input[key] !== undefined ? input[key] : previous ? previous[column] : fallback;
+    const niches = pick('niches', 'niches', []);
+    const stores = pick('stores', 'stores', Object.keys(STORES));
+    const minCents = pick('minCents', 'min_cents', 0);
+    const maxCents = pick('maxCents', 'max_cents', null);
+    const minDiscount = pick('minDiscount', 'min_discount', 20);
+    const minScore = pick('minScore', 'min_score', 0);
+    requireValue(Array.isArray(niches) && niches.every((n) => NICHES_BY_ID.has(n)));
+    requireValue(
+      Array.isArray(stores) && stores.length > 0 && stores.every((s) => Object.hasOwn(STORES, s)),
+    );
+    requireValue(
+      Number.isSafeInteger(minCents) &&
+        minCents >= 0 &&
+        (maxCents === null || (Number.isSafeInteger(maxCents) && maxCents >= minCents)),
+    );
+    requireValue(Number.isInteger(minDiscount) && minDiscount >= 0 && minDiscount <= 100);
+    requireValue(Number.isInteger(minScore) && minScore >= 0 && minScore <= 100);
     const changed =
       previous &&
       (previous.enabled !== +enabled ||
         previous.start_minute !== startMinute ||
         previous.end_minute !== endMinute ||
-        previous.interval_minutes !== intervalMinutes);
+        previous.interval_minutes !== intervalMinutes ||
+        JSON.stringify(previous.niches) !== JSON.stringify(niches) ||
+        JSON.stringify(previous.stores) !== JSON.stringify(stores) ||
+        previous.min_cents !== minCents ||
+        previous.max_cents !== maxCents ||
+        previous.min_discount !== minDiscount ||
+        previous.min_score !== minScore);
     this.store
       .prepare(
-        `INSERT INTO destination_groups(id,name,enabled,start_minute,end_minute,interval_minutes)
-      VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,enabled=excluded.enabled,
+        `INSERT INTO destination_groups(id,name,enabled,start_minute,end_minute,interval_minutes,niches,stores,min_cents,max_cents,min_discount,min_score)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,enabled=excluded.enabled,
       start_minute=excluded.start_minute,end_minute=excluded.end_minute,interval_minutes=excluded.interval_minutes,
+      niches=excluded.niches,stores=excluded.stores,min_cents=excluded.min_cents,max_cents=excluded.max_cents,
+      min_discount=excluded.min_discount,min_score=excluded.min_score,
       revision=destination_groups.revision+?`,
       )
       .run(
@@ -139,6 +172,12 @@ export class Platform {
         startMinute,
         endMinute,
         intervalMinutes,
+        JSON.stringify(niches),
+        JSON.stringify(stores),
+        minCents,
+        maxCents,
+        minDiscount,
+        minScore,
         changed ? 1 : 0,
       );
     if (changed)
@@ -329,11 +368,11 @@ export class Platform {
           marketplace: job.marketplace,
           topic: topic?.name || '',
           createdAt: job.created_at,
-          ...this.linkStatus({ ...job, payload }, topic, context, operationActive),
+          ...this.linkStatus({ ...job, payload }, context, operationActive),
         };
       });
   }
-  linkStatus(job, topic, context, operationActive) {
+  linkStatus(job, context, operationActive) {
     if (job.state === 'pending')
       return {
         state: 'waiting',
@@ -356,14 +395,14 @@ export class Platform {
         state: 'blocked',
         detail: this.store.readForJob(job.id)?.reason || 'Produto não virou oferta',
       };
-    return { ...this.offerStatus(offer, topic, context), title: offer.title };
+    return { ...this.offerStatus(offer, context), title: offer.title };
   }
   // Current send outcome of an offer, with the reason it was or was not sent.
   // Groups and topics change rarely; a list of reads loads them once and passes them along.
   statusContext() {
     return { groups: this.groups(), topics: this.topics() };
   }
-  offerStatus(offer, topic, { groups: allGroups, topics: allTopics }) {
+  offerStatus(offer, { groups: allGroups }) {
     const groupName = (id) => allGroups.find((g) => g.id === id)?.name || id;
     const deliveries = this.store
       .prepare('SELECT * FROM deliveries WHERE offer_id=? ORDER BY id DESC')
@@ -383,29 +422,13 @@ export class Platform {
       };
     if (deliveries.some((d) => d.state === 'uncertain'))
       return { state: 'blocked', detail: 'Resultado incerto; confira em Envios' };
-    const topics = topic
-      ? [topic]
-      : (() => {
-          const ids = new Set(
-            this.store
-              .prepare('SELECT topic_id FROM offer_topics WHERE offer_id=?')
-              .all(offer.id)
-              .map((r) => r.topic_id),
-          );
-          return allTopics.filter((t) => ids.has(t.id));
-        })();
-    const groups = [...new Set(topics.flatMap((t) => t.groupIds))].filter((id) =>
-      allGroups.some((g) => g.id === id && g.enabled),
-    );
-    const matching = groups.filter((id) => automaticTopic(this.store, offer, id));
+    const groups = allGroups.filter((g) => g.enabled);
+    const rejection = this.groupRejections(offer, groups);
+    const matching = groups.filter((g) => !automaticDiscardReason(g, offer)).map((g) => g.id);
     if (!matching.length)
       return {
         state: 'blocked',
-        detail: !topics.length
-          ? 'Sem tema associado'
-          : groups.length
-            ? 'Fora do tema: palavras-chave, loja ou preço não conferem'
-            : 'Nenhum grupo habilitado neste tema',
+        detail: groups.length ? rejection : 'Nenhum grupo habilitado para envios',
       };
     const reasons = matching.map((id) => this.policy.ready(offer, id));
     if (reasons.every((r) => !r.allowed)) return { state: 'blocked', detail: reasons[0].reason };
@@ -452,7 +475,7 @@ export class Platform {
         const offer = r.offer_id && this.store.getOffer(r.offer_id);
         const outcome =
           r.decision === 'offer' && offer
-            ? this.offerStatus(offer, topics.get(r.topic_id), context)
+            ? this.offerStatus(offer, context)
             : { state: r.decision === 'failed' ? 'failed' : 'none', detail: '' };
         return {
           id: r.id,
@@ -917,10 +940,6 @@ export class Platform {
         o.priceCondition,
       );
     const topic = this.topics().find((t) => t.id === job.topic_id);
-    const eligible =
-      !topic ||
-      (o.priceCents >= topic.min_cents &&
-        (topic.max_cents === null || o.priceCents <= topic.max_cents));
     const pageFields = observedPageFields(o);
     const createObservedOffer = (editorial = {}) => {
       const created = this.store.createOffer(
@@ -938,6 +957,7 @@ export class Platform {
         },
         { env: affiliateEnv },
       );
+      this.storeNichesAndScore(created);
       return this.store.setOfferEvidence(created.id, {
         verifiedAt: o.observedAt,
         stockStatus: o.stockStatus,
@@ -1022,6 +1042,7 @@ export class Platform {
           offer.id,
         );
       this.store.updateCapturePrice(offer.id, evidence);
+      this.storeNichesAndScore(this.store.getOffer(offer.id));
       if (
         previous &&
         offer.note === previous.price_condition &&
@@ -1042,7 +1063,6 @@ export class Platform {
     if (job.kind === 'refresh') {
       requireValue(offer, 'offer_not_found');
     } else if (
-      eligible &&
       o.stockStatus === 'available' &&
       // Automatic tests and "Testar agora" check the store; they must not add offers.
       !requestedPayload.diagnostic &&
@@ -1095,13 +1115,14 @@ export class Platform {
       if (job.kind === 'validate')
         return { decision: 'validate', reason: 'Teste de conexão concluído' };
       if (!inStock) return { decision: 'discarded', reason: stockReason };
-      if (!eligible) {
-        const max = topic.max_cents === null ? 'sem limite' : money(topic.max_cents);
-        return {
-          decision: 'discarded',
-          reason: `Preço ${money(o.priceCents)} fora da faixa do tema (${money(topic.min_cents)} a ${max})`,
-        };
-      }
+      // The offer is kept for the groups' filters; it counts as discarded when no group takes it now.
+      const rejection = offer
+        ? this.groupRejections(
+            this.store.getOffer(offer.id),
+            this.groups().filter((g) => g.enabled),
+          )
+        : '';
+      if (rejection) return { decision: 'discarded', reason: rejection };
       if (created) return { decision: 'offer', reason: 'Nova oferta registrada' };
       if (offer?.published_at)
         return {
@@ -1133,6 +1154,29 @@ export class Platform {
       this.store
         .prepare('UPDATE store_connections SET last_seen_at=? WHERE marketplace=?')
         .run(o.observedAt, job.marketplace);
+  }
+  // Why no enabled group takes the offer; '' when at least one does or there is no group.
+  groupRejections(offer, groups) {
+    const reasons = groups.map((g) => automaticDiscardReason(g, offer));
+    if (!groups.length || !reasons.every(Boolean)) return '';
+    return groups.length === 1
+      ? reasons[0]
+      : groups.map((g, i) => `${g.name}: ${reasons[i]}`).join(' · ');
+  }
+  // Niches and score are fixed from what the store page showed, once per read of the offer.
+  storeNichesAndScore(offer) {
+    const { score } = scoreOffer({
+      title: offer.title,
+      marketplace: offer.marketplace,
+      priceCents: offerPriceCents(offer),
+      oldPriceCents: offer.old_price_cents,
+      hasCoupon: Boolean(offer.page_coupon || offer.coupon),
+      imageUrl: offer.image_url,
+      lowestPrice: false,
+    });
+    this.store
+      .prepare('UPDATE offers SET niches=?,score=? WHERE id=?')
+      .run(JSON.stringify(classifyNiches(offer.title)), score, offer.id);
   }
   async preflight(job) {
     if (job.mode === 'automatic') {

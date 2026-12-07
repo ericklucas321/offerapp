@@ -37,7 +37,7 @@ test('cada leitura registra decisão e motivo, e a auditoria mostra a situação
   assert.equal(stock.reason, 'Estoque não confirmado na página');
   assert.equal(stock.diagnostics.buyButtonCount, 3);
   assert.equal(price.decision, 'discarded');
-  assert.match(price.reason, /R\$\s500,00 fora da faixa do tema \(R\$\s1,00 a R\$\s200,00\)/);
+  assert.match(price.reason, /R\$\s500,00 fora da faixa do grupo/);
   assert.equal(offer.decision, 'offer');
   assert.equal(offer.reason, 'Nova oferta registrada');
   assert.equal(offer.affiliateUrl, 'https://meli.la/teste');
@@ -167,5 +167,5 @@ test('motivo de preço fora da faixa usa o mesmo formato de moeda das mensagens'
   const { platform, product } = fixture(t);
   product({ priceCents: 150000 });
   const [read] = platform.audit({ filter: 'discarded' }).reads;
-  assert.match(read.reason, /R\$\s1\.500,00 fora da faixa do tema \(R\$\s1,00 a R\$\s200,00\)/);
+  assert.match(read.reason, /R\$\s1\.500,00 fora da faixa do grupo/);
 });

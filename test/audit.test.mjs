@@ -337,10 +337,10 @@ test('conexão presa em validação sem teste ativo é liberada', (t) => {
   assert.equal(platform.status().connections[0].state, 'validating');
 });
 
-test('regra do tema alterada depois do agendamento bloqueia o envio no preflight', async (t) => {
+test('regra do grupo alterada depois do agendamento bloqueia o envio no preflight', async (t) => {
   const { platform, store } = scheduled(t);
   // Price range narrowed directly in the database: no save hook runs, only the preflight.
-  store.prepare('UPDATE topics SET max_cents=5000 WHERE id=1').run();
+  store.prepare("UPDATE destination_groups SET max_cents=5000 WHERE id='123@g.us'").run();
   const job = store.nextDelivery();
   const check = await platform.preflight(job);
   assert.equal(check.allowed, false);
