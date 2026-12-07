@@ -138,3 +138,12 @@ test('prévia de oferta salva recalcula condições sem alterar registro; cupom 
   assert.match(message, /Cupom expirado/);
   assert.doesNotMatch(message, /Com cupom:/);
 });
+
+test('couponPrice calcula cupom da página sem código', () => {
+  assert.equal(couponPrice(10000, '', { type: 'percent', value: 10 }).final, 9000);
+  assert.equal(couponPrice(10000, '', {}).final, 10000);
+  assert.equal(
+    couponPrice(10000, '', { type: 'percent', value: 10, eligibility: 'Méli+' }).final,
+    10000,
+  );
+});

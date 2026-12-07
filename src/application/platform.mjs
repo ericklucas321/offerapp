@@ -6,6 +6,7 @@ import {
   money,
   marketplaceLabel,
 } from '../domain/messages.mjs';
+import { observedPageFields } from '../domain/page-coupon.mjs';
 import { repeatAllowed } from '../domain/rules.mjs';
 import { AutomaticPublication } from './automatic-publication.mjs';
 import { automaticTopic, checkAutomaticDelivery } from '../domain/automatic.mjs';
@@ -920,11 +921,15 @@ export class Platform {
       !topic ||
       (o.priceCents >= topic.min_cents &&
         (topic.max_cents === null || o.priceCents <= topic.max_cents));
+    const pageFields = observedPageFields(o);
     const createObservedOffer = (editorial = {}) => {
       const created = this.store.createOffer(
         {
           ...o,
           ...editorial,
+          oldPrice: pageFields.oldPrice,
+          pageCoupon: pageFields.pageCoupon,
+          couponRules: pageFields.couponRules,
           available: undefined,
           marketplace: job.marketplace,
           affiliateConfirmed: true,
@@ -1008,6 +1013,14 @@ export class Platform {
           this.store.blockDelivery(delivery.id, 'Imagem atualizada; o envio será reavaliado');
       }
       const evidence = this.store.evidenceFor(offer);
+      this.store
+        .prepare('UPDATE offers SET old_price_cents=?,page_coupon=?,coupon_rules=? WHERE id=?')
+        .run(
+          pageFields.oldPrice === null ? null : Math.round(pageFields.oldPrice * 100),
+          pageFields.pageCoupon,
+          JSON.stringify(pageFields.couponRules),
+          offer.id,
+        );
       this.store.updateCapturePrice(offer.id, evidence);
       if (
         previous &&

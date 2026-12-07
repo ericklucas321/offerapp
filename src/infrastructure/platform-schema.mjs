@@ -196,6 +196,15 @@ function readIndexes(db) {
   `);
 }
 
+// Version 8: the raw coupon text the store page showed, kept next to the offer.
+function pageCouponColumn(db) {
+  const has = db
+    .prepare('PRAGMA table_info(offers)')
+    .all()
+    .some((c) => c.name === 'page_coupon');
+  if (!has) db.exec("ALTER TABLE offers ADD COLUMN page_coupon TEXT NOT NULL DEFAULT ''");
+}
+
 // Ordered migrations after the base schema. Each runs once, in its own transaction, and is
 // recorded in schema_migrations. Add new ones at the end.
 const MIGRATIONS = [
@@ -204,6 +213,7 @@ const MIGRATIONS = [
   { version: 5, up: migrateReads },
   { version: 6, up: migrateRebuiltReads },
   { version: 7, up: readIndexes },
+  { version: 8, up: pageCouponColumn },
 ];
 // The store copies the database before applying anything newer than what it holds.
 export const SCHEMA_VERSION = MIGRATIONS.at(-1).version;

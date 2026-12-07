@@ -346,3 +346,91 @@ test('Amazon e Shopee usam o mesmo fluxo, mantendo identidade e vínculo da pró
     assert.equal(store.listDeliveries().length, 1, marketplace);
   }
 });
+
+test('oferta guarda o preço "De" e o cupom lidos na página', (t) => {
+  const { product } = fixture(t);
+  const offer = product({
+    oldPriceCents: 11900,
+    priceCents: 7390,
+    couponText: '10% OFF',
+    pageCoupon: { label: '10% OFF', mode: 'percent', value: 10, cap: null, baseCents: 7390 },
+  });
+  assert.equal(offer.old_price_cents, 11900);
+  assert.equal(offer.price_cents, 7390);
+  assert.equal(offer.final_price_cents, 6651);
+  assert.equal(offer.page_coupon, '10% OFF');
+  assert.equal(JSON.parse(offer.coupon_rules).priceCents, 6651);
+});
+
+test('cupom com elegibilidade não muda o "Por", mas guarda o preço com cupom', (t) => {
+  const { product } = fixture(t);
+  const offer = product({
+    couponText: '10% OFF · Méli+',
+    pageCoupon: { label: '10% OFF', mode: 'percent', value: 10, cap: null, baseCents: 10000 },
+  });
+  assert.equal(offer.final_price_cents, offer.price_cents);
+  const rules = JSON.parse(offer.coupon_rules);
+  assert.equal(rules.eligibility, 'Méli+');
+  assert.equal(rules.priceCents, 9000);
+});
+
+test('cupom da página usa o valor escrito no rótulo, igual ao que a loja mostra', (t) => {
+  const { product } = fixture(t);
+  const offer = product({
+    priceCents: 15905,
+    couponText: 'R$ 143,15 com Cupom',
+    pageCoupon: {
+      label: 'R$ 143,15 com Cupom',
+      mode: 'fixed',
+      value: 10,
+      cap: null,
+      baseCents: 15905,
+    },
+  });
+  assert.equal(JSON.parse(offer.coupon_rules).priceCents, 14315);
+  assert.equal(offer.final_price_cents, 14315);
+});
+
+test('cupom com compra mínima acima do preço não gera preço com cupom', (t) => {
+  const { product } = fixture(t);
+  const offer = product({
+    couponText: '10% OFF',
+    pageCoupon: {
+      label: '10% OFF',
+      mode: 'percent',
+      value: 10,
+      cap: null,
+      baseCents: 10000,
+      minimumCents: 20000,
+    },
+  });
+  assert.equal(offer.final_price_cents, offer.price_cents);
+  assert.equal(JSON.parse(offer.coupon_rules).priceCents, null);
+});
+
+test('texto de cupom sem estrutura é guardado cru e não altera o preço', (t) => {
+  const { product } = fixture(t);
+  const offer = product({ couponText: 'Cupom disponível' });
+  assert.equal(offer.page_coupon, 'Cupom disponível');
+  assert.equal(offer.coupon_rules, '{}');
+  assert.equal(offer.final_price_cents, offer.price_cents);
+});
+
+test('preço antigo menor ou igual ao atual não vira "De"', (t) => {
+  const { product } = fixture(t);
+  assert.equal(product({ oldPriceCents: 10000 }).old_price_cents, null);
+  assert.equal(product({ oldPriceCents: 9000 }).old_price_cents, null);
+});
+
+test('migração 8 preserva ofertas existentes com page_coupon vazio', (t) => {
+  const { store, product } = fixture(t);
+  const offer = product();
+  assert.equal(offer.page_coupon, '');
+  store.prepare('DELETE FROM schema_migrations WHERE version=8').run();
+  const reopened = new Store({ dataDir: store.dataDir });
+  try {
+    assert.equal(reopened.getOffer(offer.id).page_coupon, '');
+  } finally {
+    reopened.close();
+  }
+});

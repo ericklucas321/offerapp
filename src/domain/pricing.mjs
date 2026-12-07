@@ -1,6 +1,20 @@
 import { toCents, money } from './messages.mjs';
 export function couponPrice(priceCents, code, rules, now = Date.now()) {
-  if (!code || !rules)
+  if (!code && rules?.type === undefined) return { final: priceCents, condition: '' };
+  if (!code && rules) {
+    // Coupon shown on the store page. A conditional one never changes the "Por" price. The
+    // page's own coupon price is trusted only for the price it was read against.
+    if (rules.eligibility) return { final: priceCents, condition: '' };
+    if ('priceCents' in rules) {
+      const ok =
+        Number.isSafeInteger(rules.priceCents) &&
+        rules.priceCents > 0 &&
+        rules.priceCents < priceCents &&
+        rules.forPriceCents === priceCents;
+      return { final: ok ? rules.priceCents : priceCents, condition: '' };
+    }
+  }
+  if (!rules)
     return {
       final: priceCents,
       condition: code ? 'Confira as regras do cupom; desconto não calculado.' : '',

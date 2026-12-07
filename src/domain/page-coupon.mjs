@@ -45,3 +45,59 @@ export function parseCouponText(text) {
   if (eligibility) result.eligibility = eligibility[1];
   return result;
 }
+
+const labelPrice = new RegExp(String.raw`R\$\s*${amount}[^%]*?\bcom\s+cupom`, 'i');
+
+// What an observation read from the store page, in the shape an offer stores. The coupon price
+// is the value the page writes ("R$ 669,05 com Cupom") and only computed when the page gives
+// none. A coupon with an eligibility never changes the "Por" price; it is kept for the message.
+export function observedPageFields(o) {
+  const price = o.priceCents;
+  const oldPrice =
+    Number.isSafeInteger(o.oldPriceCents) && o.oldPriceCents > price ? o.oldPriceCents / 100 : null;
+  const couponText =
+    typeof o.couponText === 'string' ? o.couponText.replace(/\s+/g, ' ').trim().slice(0, 1000) : '';
+  const pc = o.pageCoupon;
+  const valid =
+    pc &&
+    (pc.mode === 'fixed' || pc.mode === 'percent') &&
+    Number.isFinite(pc.value) &&
+    pc.value > 0;
+  if (!valid) return { oldPrice, pageCoupon: couponText, couponRules: couponText ? {} : null };
+  const label = String(pc.label || '');
+  const eligibility = pc.eligibility ?? parseCouponText(couponText)?.eligibility ?? null;
+  const minimumCents = Number.isFinite(pc.minimumCents) ? pc.minimumCents : null;
+  let couponCents = null;
+  const written = find(label, labelPrice);
+  if (written !== null) couponCents = Math.round(written * 100);
+  else if (Number.isFinite(pc.baseCents) && pc.baseCents > 0) {
+    let discount =
+      pc.mode === 'percent'
+        ? Math.round((pc.baseCents * pc.value) / 100)
+        : Math.round(pc.value * 100);
+    if (Number.isFinite(pc.cap) && pc.cap > 0)
+      discount = Math.min(discount, Math.round(pc.cap * 100));
+    couponCents = pc.baseCents - discount;
+  }
+  if (
+    !Number.isSafeInteger(couponCents) ||
+    couponCents <= 0 ||
+    couponCents >= price ||
+    (minimumCents !== null && price < minimumCents)
+  )
+    couponCents = null;
+  return {
+    oldPrice,
+    pageCoupon: couponText || label,
+    couponRules: {
+      type: pc.mode,
+      value: pc.value,
+      maximum: Number.isFinite(pc.cap) ? pc.cap : null,
+      minimum: minimumCents,
+      eligibility,
+      label,
+      priceCents: couponCents,
+      forPriceCents: price,
+    },
+  };
+}

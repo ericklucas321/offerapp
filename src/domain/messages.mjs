@@ -251,6 +251,7 @@ export function normalizeOfferInput(input, env = process.env) {
     imageUrl: normalizeImageUrl(marketplace, String(input.imageUrl || '').trim()),
     variant: String(input.variant || '').trim(),
     couponRules: input.couponRules || null,
+    pageCoupon: typeof input.pageCoupon === 'string' ? input.pageCoupon.trim().slice(0, 1000) : '',
   };
 }
 

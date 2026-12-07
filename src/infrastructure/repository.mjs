@@ -202,7 +202,7 @@ export class Store {
       offer.couponRules,
     );
     const r = this.prepare(
-      `INSERT INTO offers(created_at,marketplace,product_key,product_url,affiliate_url,affiliate_validation,title,price_cents,old_price_cents,coupon,note,image_url,fingerprint,variant,final_price_cents,coupon_rules,coupon_condition) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO offers(created_at,marketplace,product_key,product_url,affiliate_url,affiliate_validation,title,price_cents,old_price_cents,coupon,note,image_url,fingerprint,variant,final_price_cents,coupon_rules,coupon_condition,page_coupon) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     ).run(
       isoNow(),
       offer.marketplace,
@@ -221,6 +221,7 @@ export class Store {
       coupon.final,
       JSON.stringify(offer.couponRules),
       coupon.condition,
+      offer.pageCoupon,
     );
     const id = Number(r.lastInsertRowid);
     this.event('offer_created', id, { validation: offer.affiliateValidation });
