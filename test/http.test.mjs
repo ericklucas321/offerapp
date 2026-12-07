@@ -268,3 +268,9 @@ test('auditoria HTTP: corpo inválido ou grande demais é rejeitado sem erro int
   assert.equal(status, 403);
   assert.equal(typeof paired.token, 'string');
 });
+
+test('/api/health informa a pasta do banco', async (t) => {
+  const { base, store } = await fixture(t);
+  const health = await (await fetch(base + '/api/health')).json();
+  assert.equal(health.dataDir, store.dataDir);
+});

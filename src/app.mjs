@@ -9,12 +9,21 @@ import { PublicationPolicy } from './domain/publication.mjs';
 import { createQueueWorker } from './jobs/queue.mjs';
 import { createServer } from './http/server.mjs';
 import { acquireRuntimeLock } from './infrastructure/runtime-lock.mjs';
+import { adoptLegacyData, resolveDataDir } from './infrastructure/data-dir.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 if (fs.existsSync(path.join(root, '.env'))) process.loadEnvFile(path.join(root, '.env'));
 const port = Number(process.env.PORT ?? 3210);
 if (!Number.isInteger(port) || port < 0 || port > 65535)
   throw new Error('invalid_configuration_port');
-const dataDir = path.resolve(root, process.env.DATA_DIR || 'data');
+const dataDir = resolveDataDir({
+  root,
+  env: process.env,
+  platform: process.platform,
+  localAppData: process.env.LOCALAPPDATA,
+});
+const legacyDir = path.resolve(root, 'data');
+if (legacyDir !== dataDir && adoptLegacyData({ from: legacyDir, to: dataDir }).adopted)
+  console.log(`Banco copiado de ${legacyDir} para ${dataDir}`);
 const releaseLock = acquireRuntimeLock(dataDir);
 process.on('exit', releaseLock);
 const store = new Store({ dataDir });

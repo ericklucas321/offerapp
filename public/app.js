@@ -401,7 +401,19 @@ function groupChecks(name) {
       .join('') || '<p>Configure um grupo para escolher os destinos.</p>'
   );
 }
+let dbPath = null;
+function showDbPath() {
+  if (dbPath) $('dbPath').textContent = dbPath;
+  else
+    api('/api/health')
+      .then((h) => {
+        dbPath = h.dataDir || '';
+        if ($('dbPath')) $('dbPath').textContent = dbPath;
+      })
+      .catch(() => {});
+}
 function updateConnectionStatus() {
+  if ($('dbPath')) showDbPath();
   const p = view.platform || {};
   if ($('pairExtension')) $('pairExtension').dataset.connected = String(!!p.bridgeConnected);
   if ($('connectWa'))
@@ -517,7 +529,7 @@ function renderSettings() {
     );
   const target = $('settingsContent');
   if (settingsTab === 'connections') {
-    target.innerHTML = `<div class="settings-grid"><article class="settings-card"><h2>Navegador</h2><p id="bridgeHelp">Use o navegador onde suas contas afiliadas já estão conectadas. Instale a extensão e conecte-a a este painel.</p><span id="bridgeStatus" class="badge neutral"></span><div class="form-actions"><a href="/downloads/browser-extension.zip" class="secondary button-link" download>Baixar extensão</a><button id="pairExtension">Conectar extensão</button></div><details><summary>Como instalar ou atualizar</summary><p>Extraia o ZIP, abra chrome://extensions ou edge://extensions e ative o modo do desenvolvedor. Use Carregar sem compactação e selecione a pasta extraída. Depois, recarregue este painel e clique em Conectar extensão.</p></details></article><article class="settings-card"><h2>WhatsApp</h2><p id="waStatus"></p><img id="waQr" class="qr" alt="QR para conectar seu WhatsApp" hidden><p id="waDiagnostic" class="connection-warning">${esc(view.whatsapp?.lastError || '')}</p><button id="connectWa" class="secondary">${view.whatsapp?.state === 'connected' ? 'Conferir conexão' : 'Conectar WhatsApp'}</button></article></div>
+    target.innerHTML = `<div class="settings-grid"><article class="settings-card"><h2>Navegador</h2><p id="bridgeHelp">Use o navegador onde suas contas afiliadas já estão conectadas. Instale a extensão e conecte-a a este painel.</p><span id="bridgeStatus" class="badge neutral"></span><div class="form-actions"><a href="/downloads/browser-extension.zip" class="secondary button-link" download>Baixar extensão</a><button id="pairExtension">Conectar extensão</button></div><details><summary>Como instalar ou atualizar</summary><p>Extraia o ZIP, abra chrome://extensions ou edge://extensions e ative o modo do desenvolvedor. Use Carregar sem compactação e selecione a pasta extraída. Depois, recarregue este painel e clique em Conectar extensão.</p></details></article><article class="settings-card"><h2>WhatsApp</h2><p id="waStatus"></p><img id="waQr" class="qr" alt="QR para conectar seu WhatsApp" hidden><p id="waDiagnostic" class="connection-warning">${esc(view.whatsapp?.lastError || '')}</p><button id="connectWa" class="secondary">${view.whatsapp?.state === 'connected' ? 'Conferir conexão' : 'Conectar WhatsApp'}</button></article></div><p class="muted">Banco de dados: <span id="dbPath">…</span></p>
     <h2>Teste das lojas</h2><p>Com sua conta afiliada aberta no navegador, teste o link da página de um produto. O Offer confere o anúncio, o menor preço total e sua condição de pagamento, a disponibilidade e o link afiliado. Isso não envia mensagens.</p>
     <div class="settings-grid">${Object.entries(names)
       .map(

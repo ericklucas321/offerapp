@@ -141,7 +141,12 @@ export function createServer({ store, publisher, root, platform }) {
         if (route === '/api/bridge/jobs')
           return reply(res, 200, { ok: true, job: platform.claimJob() });
         if (route === '/api/health')
-          return reply(res, 200, { ok: true, version: VERSION, queue: store.queueStats() });
+          return reply(res, 200, {
+            ok: true,
+            version: VERSION,
+            queue: store.queueStats(),
+            dataDir: store.dataDir,
+          });
         if (route === '/api/view')
           return reply(res, 200, await view(url.searchParams.get('section') || 'operation'));
         if (route === '/api/audit.csv') {
