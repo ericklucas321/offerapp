@@ -406,6 +406,7 @@ test('cupom com compra mínima acima do preço não gera preço com cupom', (t) 
   });
   assert.equal(offer.final_price_cents, offer.price_cents);
   assert.equal(JSON.parse(offer.coupon_rules).priceCents, null);
+  assert.equal(JSON.parse(offer.coupon_rules).minimumCents, 20000);
 });
 
 test('texto de cupom sem estrutura é guardado cru e não altera o preço', (t) => {
@@ -433,4 +434,47 @@ test('migração 8 preserva ofertas existentes com page_coupon vazio', (t) => {
   } finally {
     reopened.close();
   }
+});
+
+test('rótulo com desconto antes de "com cupom" não vira preço escrito', (t) => {
+  const { product } = fixture(t);
+  for (const label of ['R$ 10 OFF com Cupom', 'R$ 10 de desconto com cupom']) {
+    const offer = product({
+      priceCents: 15905,
+      couponText: label,
+      pageCoupon: { label, mode: 'fixed', value: 10, cap: null, baseCents: 15905 },
+    });
+    assert.equal(JSON.parse(offer.coupon_rules).priceCents, 14905, label);
+    assert.equal(offer.final_price_cents, 14905, label);
+  }
+});
+
+test('reler a oferta não publicada recalcula preço, cupom e "De"', (t) => {
+  const { platform, store, observation } = fixture(t);
+  const productUrl = 'https://produto.mercadolivre.com.br/MLB-123456781-cafeteira';
+  const read = (overrides) => {
+    platform.addJob('mercadolivre', 'product', { productUrl }, { topicId: 1 });
+    const job = platform.claimJob();
+    platform.completeJob(job.id, { observation: observation(productUrl, overrides) });
+    return store.listOffers()[0];
+  };
+  const first = read({
+    oldPriceCents: 15000,
+    priceCents: 10000,
+    couponText: '10% OFF',
+    pageCoupon: { label: '10% OFF', mode: 'percent', value: 10, cap: null, baseCents: 10000 },
+  });
+  assert.equal(first.final_price_cents, 9000);
+  const again = store.getOffer(
+    read({
+      priceCents: 8000,
+      couponText: '10% OFF',
+      pageCoupon: { label: '10% OFF', mode: 'percent', value: 10, cap: null, baseCents: 8000 },
+    }).id,
+  );
+  assert.equal(again.id, first.id);
+  assert.equal(again.price_cents, 8000);
+  assert.equal(again.final_price_cents, 7200);
+  assert.equal(again.old_price_cents, null);
+  assert.equal(JSON.parse(again.coupon_rules).priceCents, 7200);
 });

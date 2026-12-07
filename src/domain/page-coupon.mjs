@@ -46,7 +46,7 @@ export function parseCouponText(text) {
   return result;
 }
 
-const labelPrice = new RegExp(String.raw`R\$\s*${amount}[^%]*?\bcom\s+cupom`, 'i');
+const labelPrice = new RegExp(String.raw`R\$\s*${amount}\s*(?:no\s+pix\s+)?com\s+cupom`, 'i');
 
 // What an observation read from the store page, in the shape an offer stores. The coupon price
 // is the value the page writes ("R$ 669,05 com Cupom") and only computed when the page gives
@@ -93,7 +93,7 @@ export function observedPageFields(o) {
       type: pc.mode,
       value: pc.value,
       maximum: Number.isFinite(pc.cap) ? pc.cap : null,
-      minimum: minimumCents,
+      minimumCents,
       eligibility,
       label,
       priceCents: couponCents,
