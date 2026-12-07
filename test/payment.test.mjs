@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { snapshotFromDocument, listingId, cleanProductUrl } from '../src/shared/market-parser.mjs';
@@ -123,3 +124,60 @@ test('mensagem agendada carrega a condição de pagamento lida pelo navegador', 
   assert.match(delivery.approved_message, /100,00/);
   assert.equal(JSON.parse(delivery.approved_metadata).priceCondition, 'Pix');
 });
+
+const old = (fraction, cents = '') => ({ ...total(fraction, ''), cents, kind: 'old' });
+test('preço antigo: menor "De" riscado maior que o preço atual', () => {
+  const snapshot = snapshotFromDocument(
+    doc([{ ...total('73', 'Pix'), cents: '90' }, old('119'), old('150')]),
+    url,
+  );
+  assert.equal(snapshot.priceCents, 7390);
+  assert.equal(snapshot.oldPriceCents, 11900);
+});
+test('preço antigo menor ou igual ao atual vira null', () => {
+  const current = { ...total('73', 'Pix'), cents: '90' };
+  assert.equal(snapshotFromDocument(doc([current, old('70')]), url).oldPriceCents, null);
+  assert.equal(
+    snapshotFromDocument(doc([current, { ...old('73'), cents: '90' }]), url).oldPriceCents,
+    null,
+  );
+  assert.equal(snapshotFromDocument(doc([current]), url).oldPriceCents, null);
+});
+test('cupom: texto da página, vazio sem cupom', () => {
+  const current = { ...total('73', 'Pix'), cents: '90' };
+  assert.equal(snapshotFromDocument(doc([current]), url).couponText, '');
+  assert.equal(
+    snapshotFromDocument({ ...doc([current]), couponTexts: ['Frete grátis', '10% OFF'] }, url)
+      .couponText,
+    '10% OFF',
+  );
+});
+test('estado embutido vale antes do DOM e DOM é plano B', () => {
+  const current = { ...total('73', 'Pix'), cents: '90' };
+  const state = {
+    components: { price: { original_price: { value: 119 } }, coupon: { text: 'R$ 20 OFF' } },
+  };
+  const fromState = snapshotFromDocument({ ...doc([current, old('150')]), state }, url);
+  assert.equal(fromState.oldPriceCents, 11900);
+  assert.equal(fromState.couponText, 'R$ 20 OFF');
+  // Estado com "De" que não é maior que o atual: cai no DOM.
+  const bad = { components: { price: { original_price: { value: 50 } } } };
+  assert.equal(
+    snapshotFromDocument({ ...doc([current, old('150')]), state: bad }, url).oldPriceCents,
+    15000,
+  );
+});
+
+for (const [name, oldPriceCents, couponText, priceCents] of [
+  ['ml-product-old-price.json', 25990, '', 18990],
+  ['ml-product-percent-coupon.json', null, '10% OFF', 34900],
+  ['ml-product-conditional-coupon.json', 12900, '15% OFF até R$ 30 · primeira compra', 8990],
+]) {
+  test(`fixture ${name}: "De" e cupom como a página mostrava`, () => {
+    const d = JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'));
+    const snapshot = snapshotFromDocument(d, d.url);
+    assert.equal(snapshot.priceCents, priceCents);
+    assert.equal(snapshot.oldPriceCents, oldPriceCents);
+    assert.equal(snapshot.couponText, couponText);
+  });
+}

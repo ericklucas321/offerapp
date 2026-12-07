@@ -1,0 +1,46 @@
+{
+  "_provenance": "RECONSTRUCTED: mercadolivre.com.br blocked automated access (HTTP 403, 'suspicious traffic' page). Shape follows extractMarketDocument() output; selectors/class names (andes-money-amount--previous) are the ones the extractor reads. Page showed: De R$ 259,90, Por R$ 189,90, no coupon. 'De' comes from the DOM (state is null: plan B).",
+  "url": "https://produto.mercadolivre.com.br/MLB-3456789012-fritadeira-air-fryer-4l-preta-_JM",
+  "loginAttemptLimit": false,
+  "challenge": false,
+  "challengeReason": null,
+  "login": false,
+  "cards": [],
+  "title": "Fritadeira Air Fryer 4l Preta",
+  "image": "https://http2.mlstatic.com/D_NQ_NP_2X_000000-MLB00000000000_000000-F.webp",
+  "prices": [
+    {
+      "fraction": "189",
+      "cents": "90",
+      "currency": "R$",
+      "context": "R$ 189,90\n27% OFF",
+      "kind": "total",
+      "condition": "Preço anunciado"
+    },
+    {
+      "fraction": "259",
+      "cents": "90",
+      "currency": "R$",
+      "context": "R$ 259,90",
+      "kind": "old",
+      "condition": ""
+    }
+  ],
+  "couponTexts": [],
+  "state": null,
+  "identityIds": [],
+  "publicListingId": "MLB3456789012",
+  "selectedSellerId": "",
+  "schemas": [],
+  "hasVariants": false,
+  "variants": [],
+  "variationId": "",
+  "stock": true,
+  "stockSignals": ["Estoque disponível"],
+  "schemaInStock": false,
+  "buyButtonCount": 1,
+  "stockUnavailable": false,
+  "buyEnabled": true,
+  "priceContext": "R$ 259,90 R$ 189,90 27% OFF",
+  "heading": "Fritadeira Air Fryer 4l Preta"
+}

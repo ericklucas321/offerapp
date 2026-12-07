@@ -1,0 +1,44 @@
+{
+  "_provenance": "RECONSTRUCTED: mercadolivre.com.br blocked automated access (HTTP 403, 'suspicious traffic' page). Shape follows extractMarketDocument() output. Page showed: Por R$ 349,00, no struck-through price, coupon label '10% OFF'. Coupon read from the embedded state (components.coupon) and from the visible block (couponTexts).",
+  "url": "https://produto.mercadolivre.com.br/MLB-4567890123-fone-bluetooth-sem-fio-_JM",
+  "loginAttemptLimit": false,
+  "challenge": false,
+  "challengeReason": null,
+  "login": false,
+  "cards": [],
+  "title": "Fone Bluetooth Sem Fio com Cancelamento de Ruído",
+  "image": "https://http2.mlstatic.com/D_NQ_NP_2X_111111-MLB00000000000_111111-F.webp",
+  "prices": [
+    {
+      "fraction": "349",
+      "cents": "",
+      "currency": "R$",
+      "context": "R$ 349",
+      "kind": "total",
+      "condition": "Preço anunciado"
+    }
+  ],
+  "couponTexts": ["10% OFF"],
+  "state": {
+    "components": {
+      "price": { "price": { "value": 349 } },
+      "coupon": { "text": "10% OFF", "type": "percent" },
+      "available_quantity": 12
+    }
+  },
+  "identityIds": [],
+  "publicListingId": "MLB4567890123",
+  "selectedSellerId": "",
+  "schemas": [],
+  "hasVariants": false,
+  "variants": [],
+  "variationId": "",
+  "stock": true,
+  "stockSignals": ["Estoque disponível"],
+  "schemaInStock": false,
+  "buyButtonCount": 1,
+  "stockUnavailable": false,
+  "buyEnabled": true,
+  "priceContext": "R$ 349",
+  "heading": "Fone Bluetooth Sem Fio com Cancelamento de Ruído"
+}

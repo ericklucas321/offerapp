@@ -224,8 +224,55 @@ export function extractMarketDocument() {
           });
       }
     }
+    // The struck-through "De" price the page shows beside the current one.
+    for (const previous of block.querySelectorAll('.andes-money-amount--previous')) {
+      const value = money(previous);
+      if (value) options.push({ ...value, kind: 'old', condition: '' });
+    }
     return options;
   });
+  // Visible coupon labels of the product page. Read-only: the extension never clicks them.
+  const couponTexts = [];
+  for (const el of main.querySelectorAll(
+    '.ui-vpp-coupons,[class*="coupon"],[class*="cupom"],.ui-pdp-promotions-pill-label',
+  )) {
+    if (el.closest('.ui-pdp-buy-box-offers__offer-list-item,.poly-card') || !rendered(el)) continue;
+    const t = (el.innerText || '').replace(/\s+/g, ' ').trim();
+    if (
+      t &&
+      t.length <= 200 &&
+      /cupom|%\s*off|R\$\s*[\d.,]+\s*off/i.test(t) &&
+      !couponTexts.includes(t)
+    )
+      couponTexts.push(t);
+  }
+  // Embedded page state, pruned to the price, coupon and stock branches (fixtures stay small).
+  let state = null;
+  try {
+    // A <script id="__PRELOADED_STATE__"> is also exposed as window.__PRELOADED_STATE__
+    // (named access), so an Element there means "not a state object": read its text instead.
+    const global = window.__PRELOADED_STATE__;
+    const rawState =
+      global && !(global instanceof Element)
+        ? global
+        : JSON.parse(document.getElementById('__PRELOADED_STATE__')?.textContent || 'null');
+    const wanted = /price|coupon|cupom|discount|stock|available_quantity/i;
+    const prune = (v, depth) => {
+      if (v === null || typeof v !== 'object' || depth > 12) return v;
+      if (Array.isArray(v)) return v.slice(0, 20).map((x) => prune(x, depth + 1));
+      const out = {};
+      for (const [k, x] of Object.entries(v)) {
+        if (wanted.test(k)) out[k] = x;
+        else {
+          const inner = prune(x, depth + 1);
+          if (inner && typeof inner === 'object' && Object.keys(inner).length) out[k] = inner;
+        }
+      }
+      return out;
+    };
+    const pruned = rawState ? prune(rawState, 0) : null;
+    if (pruned && JSON.stringify(pruned).length <= 40000) state = pruned;
+  } catch {}
   const identityIds = Array.from(
     main.querySelectorAll(
       'input[name="item_id"],input[name="itemId"],.ui-pdp-buybox [data-item-id],form[data-item-id]',
@@ -310,6 +357,8 @@ export function extractMarketDocument() {
       productImage?.src ||
       '',
     prices,
+    couponTexts,
+    state,
     identityIds,
     publicListingId:
       main
@@ -346,6 +395,35 @@ function catalogListing(doc) {
     [doc.publicListingId, ...(doc.identityIds || [])].filter((x) => /^MLB\d+$/.test(x || '')),
   );
   return ids.size === 1 ? [...ids][0] : null;
+}
+
+const couponWords = /cupom|%\s*off|R\$\s*[\d.,]+\s*off/i;
+// Reads the price/coupon branches of the page's embedded state (see extractMarketDocument).
+// Pure; returns only what the state states outright. oldPriceCents is in cents, reais -> cents.
+export function fromEmbeddedState(state) {
+  const found = { oldPriceCents: null, couponText: '' };
+  const seen = new Set();
+  const walk = (node, inCoupon, depth) => {
+    if (!node || typeof node !== 'object' || seen.has(node) || depth > 14) return;
+    seen.add(node);
+    for (const [key, value] of Object.entries(node)) {
+      const coupon = inCoupon || /coupon|cupom/i.test(key);
+      if (/^(?:original_price|original_value|previous_price)$/i.test(key)) {
+        const reais = typeof value === 'object' && value ? value.value : value;
+        if (Number.isFinite(reais) && reais > 0) {
+          const cents = Math.round(reais * 100);
+          if (found.oldPriceCents === null || cents < found.oldPriceCents)
+            found.oldPriceCents = cents;
+        }
+      } else if (typeof value === 'string') {
+        const text = value.replace(/\s+/g, ' ').trim();
+        if (coupon && !found.couponText && text.length <= 200 && couponWords.test(text))
+          found.couponText = text;
+      } else walk(value, coupon, depth + 1);
+    }
+  };
+  walk(state, false, 0);
+  return found;
 }
 
 export function snapshotFromDocument(doc, requestedUrl, now = Date.now()) {
@@ -392,6 +470,24 @@ export function snapshotFromDocument(doc, requestedUrl, now = Date.now()) {
     .sort((a, b) => a.price - b.price);
   if (!options.length) throw new CaptureError('source_browser_price_ambiguous');
   const { price, condition } = options[0];
+  // "De": the state first, the struck-through DOM price as plan B. Only a price above the
+  // current one counts; never from history or another source.
+  const embedded = fromEmbeddedState(doc.state);
+  const domOld = doc.prices
+    .filter((p) => p.kind === 'old' && p.currency === 'R$')
+    .map((p) => brlCents(p.fraction, p.cents))
+    .filter((cents) => cents > price)
+    .sort((a, b) => a - b)[0];
+  const oldPriceCents =
+    embedded.oldPriceCents !== null && embedded.oldPriceCents > price
+      ? embedded.oldPriceCents
+      : (domOld ?? null);
+  const couponText =
+    embedded.couponText ||
+    (doc.couponTexts || [])
+      .map((t) => String(t).replace(/\s+/g, ' ').trim())
+      .find((t) => t && couponWords.test(t)) ||
+    '';
   if (doc.hasVariants && !doc.variationId && !doc.variants.length)
     throw new CaptureError('source_browser_identity_unknown');
   const variant = doc.variationId || doc.variants.join(' / ');
@@ -403,7 +499,8 @@ export function snapshotFromDocument(doc, requestedUrl, now = Date.now()) {
     productUrl: cleanProductUrl(requestedUrl, id),
     imageUrl: /^https:\/\//.test(doc.image) ? doc.image : '',
     priceCents: price,
-    oldPriceCents: null,
+    oldPriceCents,
+    couponText,
     available: Boolean(doc.stock && doc.buyEnabled && !doc.stockUnavailable),
     stockStatus: doc.stockUnavailable
       ? 'unavailable'

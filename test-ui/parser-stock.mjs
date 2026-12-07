@@ -84,7 +84,29 @@ try {
   doc = await read(buyBox('') + '</div>');
   assert.equal(doc.stock, false);
   results.push('sem sinal de estoque');
+
+  const priceBox = (extra) => `
+    <h1 class="ui-pdp-title">Air Fryer 4L</h1>
+    <div class="ui-pdp-price"><div class="ui-pdp-price__first-line">
+      <s class="andes-money-amount andes-money-amount--previous"><span class="andes-money-amount__currency-symbol">R$</span><span class="andes-money-amount__fraction">259</span><span class="andes-money-amount__cents">90</span></s></div>
+      <div class="ui-pdp-price__second-line"><span class="andes-money-amount"><span class="andes-money-amount__currency-symbol">R$</span><span class="andes-money-amount__fraction">189</span><span class="andes-money-amount__cents">90</span></span></div></div>
+    ${extra}`;
+  doc = await read(
+    priceBox(
+      '<div class="ui-vpp-coupons"><span>15% OFF até R$ 30 · primeira compra</span></div><div class="ui-pdp-promotions-pill-label">Frete grátis</div>',
+    ) +
+      '<script id="__PRELOADED_STATE__" type="application/json">{"components":{"price":{"original_price":{"value":259.9}},"title":"x","coupon":{"text":"15% OFF"}}}</script>',
+  );
+  assert.deepEqual(
+    doc.prices.filter((p) => p.kind === 'old').map((p) => [p.fraction, p.cents]),
+    [['259', '90']],
+  );
+  assert.deepEqual(doc.couponTexts, ['15% OFF até R$ 30 · primeira compra']);
+  assert.deepEqual(doc.state, {
+    components: { price: { original_price: { value: 259.9 } }, coupon: { text: '15% OFF' } },
+  });
+  results.push('preço antigo e cupom');
 } finally {
   await browser.close();
 }
-console.log(`Leitor de estoque: ${results.length}/9 cenários (${results.join(', ')})`);
+console.log(`Leitor de estoque: ${results.length}/10 cenários (${results.join(', ')})`);
