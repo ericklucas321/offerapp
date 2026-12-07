@@ -359,3 +359,22 @@ test('monitor: adiciona produto com preço alvo, lista e desliga sem apagar; ent
   r = await fetch(`${base}/api/monitors/9999`, { method: 'DELETE' });
   assert.equal(r.status, 400);
 });
+
+test('configuração da API da Shopee nunca devolve o secret', async (t) => {
+  const { base, post, platform } = await fixture(t);
+  let r = await (await fetch(base + '/api/settings/shopee-api')).json();
+  assert.deepEqual(r, { ok: true, configured: false, appId: '' });
+  r = await (await post('/api/settings/shopee-api', { appId: 'APP1', secret: 'SEGREDO' })).json();
+  assert.deepEqual(r, { ok: true, configured: true, appId: 'APP1' });
+  const text = await (await fetch(base + '/api/settings/shopee-api')).text();
+  assert.equal(text.includes('SEGREDO'), false);
+  assert.equal(
+    JSON.stringify(await (await fetch(base + '/api/view?section=settings')).json()).includes(
+      'SEGREDO',
+    ),
+    false,
+  );
+  assert.equal(platform.shopeeApiCredentials().secret, 'SEGREDO');
+  r = await (await fetch(base + '/api/settings/shopee-api', { method: 'DELETE' })).json();
+  assert.deepEqual(r, { ok: true, configured: false, appId: '' });
+});

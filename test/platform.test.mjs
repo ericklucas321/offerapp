@@ -786,3 +786,108 @@ test('erro inesperado da fonte vira mensagem em português; job sem productUrl n
     'Erro inesperado ao ler a fonte.',
   );
 });
+
+// Shopee: official affiliate API link.
+const shopeeUrl = 'https://shopee.com.br/product/123/456';
+const shopeeSetup = (t) => {
+  const f = fixture(t);
+  f.store.prepare("UPDATE store_connections SET state='ready'").run();
+  f.platform.saveShopeeApi({ appId: 'APP1', secret: 'SEGREDO' });
+  return f;
+};
+const apiOk =
+  (calls = []) =>
+  async (url, init) => {
+    calls.push({ url, init });
+    return {
+      ok: true,
+      json: async () => ({
+        data: { generateShortLink: { shortLink: 'https://s.shopee.com.br/api1' } },
+      }),
+    };
+  };
+const apiFail = async () => ({
+  ok: true,
+  json: async () => ({ errors: [{ message: 'bad SEGREDO' }] }),
+});
+
+test('Shopee com API: job leva apiLink e o link vem da API', async (t) => {
+  const { platform, store, observation } = shopeeSetup(t);
+  const id = platform.addJob('shopee', 'product', { productUrl: shopeeUrl });
+  assert.equal(platform.addJob('mercadolivre', 'search', { keyword: 'x' }) > 0, true);
+  const job = platform.claimJob();
+  assert.equal(job.id, id);
+  assert.equal(job.payload.apiLink, true);
+  const calls = [];
+  await platform.completeJobWithApi(
+    id,
+    {
+      observation: observation(shopeeUrl, {
+        affiliateUrl: undefined,
+        affiliateObserved: undefined,
+      }),
+    },
+    { fetchImpl: apiOk(calls) },
+  );
+  assert.equal(calls.length, 1);
+  assert.equal(store.prepare('SELECT state FROM browser_jobs WHERE id=?').get(id).state, 'done');
+  assert.equal(store.listOffers()[0].affiliate_url, 'https://s.shopee.com.br/api1');
+});
+
+test('Shopee sem credenciais não usa apiLink; vendas de outras lojas também não', (t) => {
+  const { platform, store } = fixture(t);
+  const id = platform.addJob('shopee', 'product', { productUrl: shopeeUrl });
+  assert.equal(
+    JSON.parse(store.prepare('SELECT payload FROM browser_jobs WHERE id=?').get(id).payload)
+      .apiLink,
+    undefined,
+  );
+});
+
+test('API da Shopee falhando falha o job e o próximo usa o gerador por 1 hora', async (t) => {
+  const { platform, store, observation, advance } = shopeeSetup(t);
+  const id = platform.addJob('shopee', 'product', { productUrl: shopeeUrl });
+  platform.claimJob();
+  await platform.completeJobWithApi(
+    id,
+    { observation: observation(shopeeUrl, { affiliateUrl: undefined }) },
+    { fetchImpl: apiFail },
+  );
+  const row = store.prepare('SELECT state,error FROM browser_jobs WHERE id=?').get(id);
+  assert.equal(row.state, 'failed');
+  assert.equal(
+    row.error,
+    'A API da Shopee recusou o pedido; o próximo job usa o gerador da página',
+  );
+  assert.ok(!JSON.stringify(store.prepare('SELECT * FROM browser_jobs').all()).includes('SEGREDO'));
+  assert.equal(
+    store.prepare("SELECT state FROM store_connections WHERE marketplace='shopee'").get().state,
+    'ready',
+  );
+  const next = platform.addJob('shopee', 'product', { productUrl: shopeeUrl });
+  assert.equal(
+    JSON.parse(store.prepare('SELECT payload FROM browser_jobs WHERE id=?').get(next).payload)
+      .apiLink,
+    undefined,
+  );
+  advance(3600001);
+  const later = platform.addJob('shopee', 'refresh', { productUrl: shopeeUrl });
+  assert.equal(
+    JSON.parse(store.prepare('SELECT payload FROM browser_jobs WHERE id=?').get(later).payload)
+      .apiLink,
+    true,
+  );
+});
+
+test('segredo da Shopee: vazio mantém, remover limpa, status nunca o devolve', (t) => {
+  const { platform } = fixture(t);
+  assert.deepEqual(platform.shopeeApiStatus(), { configured: false, appId: '' });
+  platform.saveShopeeApi({ appId: 'APP1', secret: 'SEGREDO' });
+  platform.saveShopeeApi({ appId: 'APP2', secret: '' });
+  assert.deepEqual(platform.shopeeApiStatus(), { configured: true, appId: 'APP2' });
+  assert.equal(platform.shopeeApiCredentials().secret, 'SEGREDO');
+  assert.equal(JSON.stringify(platform.shopeeApiStatus()).includes('SEGREDO'), false);
+  platform.saveShopeeApi({ remove: true });
+  assert.deepEqual(platform.shopeeApiStatus(), { configured: false, appId: '' });
+  assert.equal(platform.shopeeApiCredentials().secret, '');
+});

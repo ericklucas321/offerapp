@@ -167,6 +167,8 @@ export function createBrowserWorker({
           }
         }
       });
+      // With the official Shopee API the server makes the link; the page is only read.
+      if (job.payload.apiLink === true && job.marketplace === 'shopee') return { observation };
       await step('open_affiliate', async () => {
         for (let attempt = 0; ; attempt++) {
           try {

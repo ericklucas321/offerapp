@@ -14,6 +14,7 @@ import { automaticDiscardReason, checkAutomaticDelivery } from '../domain/automa
 import { NICHES, NICHES_BY_ID, classifyNiches } from '../domain/niches.mjs';
 import { scoreOffer } from '../domain/offer-score.mjs';
 import { offerPriceCents } from '../domain/group-filter.mjs';
+import { shopeeShortLink, SHOPEE_TEST_PRODUCT_URL } from '../infrastructure/shopee-affiliate.mjs';
 
 const LEASE_EXPIRED = 'Tempo de leitura esgotado; a leitura será repetida.';
 const VALIDATE_EXPIRED =
@@ -47,7 +48,9 @@ const PRODUCT_CODES = new Set([
   'product_marketplace_mismatch',
 ]);
 // A page that did not open or render in time: the read is lost, not the account.
-const TRANSIENT_CODES = new Set(['page_timeout', 'product_read_failed']);
+const TRANSIENT_CODES = new Set(['page_timeout', 'product_read_failed', 'shopee_api_failed']);
+const SHOPEE_API_FAILED = 'A API da Shopee recusou o pedido; o próximo job usa o gerador da página';
+const SHOPEE_API_FAILURE_WINDOW_MS = 3600000;
 // Affiliate generator failures: one is a product problem, several in a row mean the account.
 const AFFILIATE_CODES = new Set(['affiliate_tool_missing', 'affiliate_link_timeout']);
 const AFFILIATE_STREAK_LIMIT = 3;
@@ -600,6 +603,9 @@ export class Platform {
           extractProductKey(marketplace, payload.productUrl),
         'invalid_url',
       );
+    // With the official API configured, the extension only reads the page; the link comes from the API.
+    if (marketplace === 'shopee' && ['product', 'refresh'].includes(kind) && this.shopeeApiUsable())
+      payload = { ...payload, apiLink: true };
     const r = this.store
       .prepare(
         'INSERT INTO browser_jobs(marketplace,kind,payload,created_at,topic_id,delivery_id) VALUES(?,?,?,?,?,?)',
@@ -766,6 +772,94 @@ export class Platform {
     }
     this.finishJob(job, result, receiptHash);
   }
+  // Shopee: the page is read by the extension, the affiliate link comes from the official API.
+  async completeJobWithApi(id, result, { fetchImpl = globalThis.fetch } = {}) {
+    requireValue(Number.isSafeInteger(id) && id > 0);
+    const job = this.store.prepare('SELECT * FROM browser_jobs WHERE id=?').get(id);
+    requireValue(job, 'invalid_request');
+    requireValue(result && typeof result === 'object');
+    const payload = JSON.parse(job.payload);
+    const o = result.observation;
+    if (
+      job.state !== 'running' ||
+      payload.apiLink !== true ||
+      result.error ||
+      !o ||
+      typeof o !== 'object' ||
+      o.affiliateUrl
+    )
+      return this.completeJob(id, result);
+    const { appId, secret } = this.shopeeApiCredentials();
+    let link = '';
+    try {
+      link = await shopeeShortLink({
+        appId,
+        secret,
+        originUrl: payload.productUrl,
+        fetchImpl,
+        now: this.now,
+      });
+    } catch {
+      this.store.setSetting('shopee_api_failed_at', String(this.now()));
+      return this.completeJob(id, { error: SHOPEE_API_FAILED, code: 'shopee_api_failed' });
+    }
+    return this.completeJob(id, {
+      ...result,
+      observation: { ...o, affiliateUrl: link, affiliateObserved: true },
+    });
+  }
+  shopeeApiCredentials() {
+    return {
+      appId: this.store.setting('shopee_api_app_id', ''),
+      secret: this.store.setting('shopee_api_secret', ''),
+    };
+  }
+  shopeeApiConfigured() {
+    const { appId, secret } = this.shopeeApiCredentials();
+    return Boolean(appId && secret);
+  }
+  // Configured, and the API did not fail in the last hour.
+  shopeeApiUsable() {
+    if (!this.shopeeApiConfigured()) return false;
+    const failedAt = Number(this.store.setting('shopee_api_failed_at', '0'));
+    return !(failedAt && this.now() - failedAt < SHOPEE_API_FAILURE_WINDOW_MS);
+  }
+  // What the panel may see: never the secret.
+  shopeeApiStatus() {
+    return {
+      configured: this.shopeeApiConfigured(),
+      appId: this.shopeeApiCredentials().appId,
+    };
+  }
+  // An empty secret keeps the saved one; remove clears both.
+  saveShopeeApi({ appId, secret, remove } = {}) {
+    if (remove === true) {
+      this.store.setSetting('shopee_api_app_id', '');
+      this.store.setSetting('shopee_api_secret', '');
+    } else {
+      requireValue(
+        typeof appId === 'string' &&
+          /^[A-Za-z0-9_-]{1,64}$/.test(appId.trim()) &&
+          (secret === undefined || secret === null || typeof secret === 'string') &&
+          (secret ?? '').length <= 200,
+      );
+      this.store.setSetting('shopee_api_app_id', appId.trim());
+      if (secret && secret.trim()) this.store.setSetting('shopee_api_secret', secret.trim());
+    }
+    this.store.setSetting('shopee_api_failed_at', '0');
+    return this.shopeeApiStatus();
+  }
+  async testShopeeApi({ fetchImpl = globalThis.fetch } = {}) {
+    const { appId, secret } = this.shopeeApiCredentials();
+    requireValue(appId && secret, 'invalid_request');
+    return shopeeShortLink({
+      appId,
+      secret,
+      originUrl: SHOPEE_TEST_PRODUCT_URL,
+      fetchImpl,
+      now: this.now,
+    });
+  }
   // Records a failed read and decides its reach: the product, or the whole store account.
   failJob(job, result, receiptHash) {
     const reason = String(result.error).slice(0, 300);
@@ -856,9 +950,14 @@ export class Platform {
               continue;
             const exists = this.store
               .prepare(
-                "SELECT 1 FROM browser_jobs WHERE marketplace=? AND payload=? AND topic_id IS ? AND state IN ('pending','running')",
+                "SELECT 1 FROM browser_jobs WHERE marketplace=? AND payload IN (?,?) AND topic_id IS ? AND state IN ('pending','running')",
               )
-              .get(job.marketplace, JSON.stringify({ productUrl }), job.topic_id);
+              .get(
+                job.marketplace,
+                JSON.stringify({ productUrl }),
+                JSON.stringify({ productUrl, apiLink: true }),
+                job.topic_id,
+              );
             if (!exists)
               this.addJob(job.marketplace, 'product', { productUrl }, { topicId: job.topic_id });
           }

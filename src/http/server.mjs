@@ -48,7 +48,7 @@ async function body(req) {
     throw new Error('invalid_request');
   }
 }
-export function createServer({ store, publisher, root, platform }) {
+export function createServer({ store, publisher, root, platform, fetchImpl = globalThis.fetch }) {
   const server = http.createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
@@ -174,6 +174,8 @@ export function createServer({ store, publisher, root, platform }) {
           }
           return res.end();
         }
+        if (route === '/api/settings/shopee-api')
+          return reply(res, 200, { ok: true, ...platform.shopeeApiStatus() });
         if (route === '/api/sources')
           return reply(res, 200, { ok: true, sources: platform.sources() });
         if (route === '/api/monitors')
@@ -186,8 +188,22 @@ export function createServer({ store, publisher, root, platform }) {
         if (route === '/api/bridge/pair')
           return reply(res, 200, { ok: true, ...platform.pair(data.extensionId) });
         if (route === '/api/bridge/result') {
-          platform.completeJob(data.id, data.result);
+          await platform.completeJobWithApi(data.id, data.result, { fetchImpl });
           return reply(res, 200, { ok: true });
+        }
+        if (route === '/api/settings/shopee-api')
+          return reply(res, 200, { ok: true, ...platform.saveShopeeApi(data) });
+        if (route === '/api/settings/shopee-api/test') {
+          try {
+            return reply(res, 200, { ok: true, link: await platform.testShopeeApi({ fetchImpl }) });
+          } catch (e) {
+            if (e.message === 'invalid_request') throw e;
+            return reply(res, 200, {
+              ok: false,
+              error: 'shopee_api_failed',
+              message: 'A Shopee recusou o pedido. Confira o App ID e o Secret e tente de novo.',
+            });
+          }
         }
         if (route === '/api/operation') {
           store.setOperation(data.active);
@@ -238,6 +254,8 @@ export function createServer({ store, publisher, root, platform }) {
         if (route === '/api/whatsapp/connect')
           return reply(res, 200, { ok: true, ...(await publisher.connect()) });
       }
+      if (req.method === 'DELETE' && route === '/api/settings/shopee-api')
+        return reply(res, 200, { ok: true, ...platform.saveShopeeApi({ remove: true }) });
       const monitor = route.match(/^\/api\/monitors\/(\d+)$/);
       if (req.method === 'DELETE' && monitor)
         return reply(res, 200, { ok: true, monitor: platform.disableMonitor(monitor[1]) });

@@ -511,3 +511,27 @@ test('links: botão Texto fora da ferramenta afiliada não é acionado e link so
     s.includes('input,textarea') ? [{ ...element(), value: 'https://amzn.to/unrelated' }] : [];
   assert.match(readAffiliate('amazon').error, /link afiliado verificável/);
 });
+
+test('extensão com apiLink lê a página da Shopee e não abre o gerador afiliado', async () => {
+  const url = 'https://shopee.com.br/product/123/456';
+  const { worker, chromeApi, stats } = workerFixture({
+    job: {
+      id: 1,
+      kind: 'product',
+      marketplace: 'shopee',
+      payload: { productUrl: url, apiLink: true },
+    },
+  });
+  const called = [];
+  chromeApi.scripting.executeScript = async ({ func }) => {
+    called.push(func.name);
+    return [{ result: { title: 'Produto', priceCents: 5000, stockStatus: 'available' } }];
+  };
+  await worker.run();
+  assert.ok(called.includes('readProduct'));
+  assert.equal(called.includes('clickAffiliate'), false);
+  assert.equal(called.includes('readAffiliate'), false);
+  const result = JSON.parse(stats().bodies[0]).result;
+  assert.equal(result.observation.affiliateUrl, undefined);
+  assert.equal(result.observation.priceCents, 5000);
+});

@@ -82,6 +82,66 @@ async function api(path, data, method = data === undefined ? 'GET' : 'POST') {
     });
   return body;
 }
+// Shopee affiliate API card: the secret is never shown; the panel only knows "configurado".
+function showShopeeApi(status) {
+  const badge = $('shopeeApiStatus');
+  if (!badge) return;
+  badge.textContent = status.configured ? 'configurado' : 'não configurado';
+  badge.className = 'badge' + (status.configured ? '' : ' neutral');
+  const form = $('shopeeApiForm');
+  form.elements.appId.value = status.appId || '';
+  form.elements.secret.value = '';
+  form.elements.secret.placeholder = status.configured
+    ? 'configurado — deixe em branco para manter'
+    : 'Cole o Secret da Shopee';
+  form.elements.secret.required = !status.configured;
+  $('shopeeApiRemove').hidden = !status.configured && !status.appId;
+  $('shopeeApiTest').disabled = !status.configured;
+}
+function shopeeApiMessage(text, bad = false) {
+  const p = $('shopeeApiResult');
+  p.textContent = text;
+  p.hidden = !text;
+  p.className = bad ? 'inline-error' : 'muted';
+}
+async function loadShopeeApi() {
+  const form = $('shopeeApiForm');
+  if (!form) return;
+  try {
+    showShopeeApi(await api('/api/settings/shopee-api'));
+  } catch (e) {
+    $('shopeeApiStatus').textContent = 'indisponível';
+  }
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    act(e.submitter, async () => {
+      const r = await api('/api/settings/shopee-api', {
+        appId: form.elements.appId.value,
+        secret: form.elements.secret.value,
+      });
+      showShopeeApi(r);
+      shopeeApiMessage('');
+      toast('Credenciais da Shopee salvas.');
+    });
+  };
+  $('shopeeApiTest').onclick = (e) =>
+    act(e.currentTarget, async () => {
+      shopeeApiMessage('');
+      try {
+        const r = await api('/api/settings/shopee-api/test', {});
+        if (!r.ok) throw new Error(r.message);
+        shopeeApiMessage('Link gerado: ' + r.link);
+      } catch (err) {
+        shopeeApiMessage(err.message, true);
+      }
+    });
+  $('shopeeApiRemove').onclick = (e) =>
+    act(e.currentTarget, async () => {
+      showShopeeApi(await api('/api/settings/shopee-api', undefined, 'DELETE'));
+      shopeeApiMessage('');
+      toast('Credenciais da Shopee removidas.');
+    });
+}
 async function act(button, fn) {
   if (button.disabled || button.hasAttribute('aria-busy')) return;
   const originalText = button.textContent;
@@ -529,7 +589,7 @@ function renderSettings() {
     );
   const target = $('settingsContent');
   if (settingsTab === 'connections') {
-    target.innerHTML = `<div class="settings-grid"><article class="settings-card"><h2>Navegador</h2><p id="bridgeHelp">Use o navegador onde suas contas afiliadas já estão conectadas. Instale a extensão e conecte-a a este painel.</p><span id="bridgeStatus" class="badge neutral"></span><div class="form-actions"><a href="/downloads/browser-extension.zip" class="secondary button-link" download>Baixar extensão</a><button id="pairExtension">Conectar extensão</button></div><details><summary>Como instalar ou atualizar</summary><p>Extraia o ZIP, abra chrome://extensions ou edge://extensions e ative o modo do desenvolvedor. Use Carregar sem compactação e selecione a pasta extraída. Depois, recarregue este painel e clique em Conectar extensão.</p></details></article><article class="settings-card"><h2>WhatsApp</h2><p id="waStatus"></p><img id="waQr" class="qr" alt="QR para conectar seu WhatsApp" hidden><p id="waDiagnostic" class="connection-warning">${esc(view.whatsapp?.lastError || '')}</p><button id="connectWa" class="secondary">${view.whatsapp?.state === 'connected' ? 'Conferir conexão' : 'Conectar WhatsApp'}</button></article></div><p class="muted">Banco de dados: <span id="dbPath">…</span></p>
+    target.innerHTML = `<div class="settings-grid"><article class="settings-card"><h2>Navegador</h2><p id="bridgeHelp">Use o navegador onde suas contas afiliadas já estão conectadas. Instale a extensão e conecte-a a este painel.</p><span id="bridgeStatus" class="badge neutral"></span><div class="form-actions"><a href="/downloads/browser-extension.zip" class="secondary button-link" download>Baixar extensão</a><button id="pairExtension">Conectar extensão</button></div><details><summary>Como instalar ou atualizar</summary><p>Extraia o ZIP, abra chrome://extensions ou edge://extensions e ative o modo do desenvolvedor. Use Carregar sem compactação e selecione a pasta extraída. Depois, recarregue este painel e clique em Conectar extensão.</p></details></article><article class="settings-card"><h2>WhatsApp</h2><p id="waStatus"></p><img id="waQr" class="qr" alt="QR para conectar seu WhatsApp" hidden><p id="waDiagnostic" class="connection-warning">${esc(view.whatsapp?.lastError || '')}</p><button id="connectWa" class="secondary">${view.whatsapp?.state === 'connected' ? 'Conferir conexão' : 'Conectar WhatsApp'}</button></article><article class="settings-card"><h2>Shopee — API de afiliado</h2><p>Com o App ID e o Secret da API aberta de afiliados da Shopee, o Offer gera o link curto sem abrir o gerador da página. Sem eles, o gerador da página continua sendo usado.</p><span id="shopeeApiStatus" class="badge neutral">Carregando…</span><form id="shopeeApiForm"><label>App ID<input name="appId" required maxlength="64" autocomplete="off"></label><label>Secret<input name="secret" type="password" maxlength="200" autocomplete="new-password" placeholder="Deixe em branco para manter o atual"></label><p id="shopeeApiResult" class="muted" hidden></p><div class="form-actions"><button type="submit">Salvar</button><button type="button" id="shopeeApiTest" class="secondary">Testar</button><button type="button" id="shopeeApiRemove" class="text-button">Remover</button></div></form></article></div><p class="muted">Banco de dados: <span id="dbPath">…</span></p>
     <h2>Teste das lojas</h2><p>Com sua conta afiliada aberta no navegador, teste o link da página de um produto. O Offer confere o anúncio, o menor preço total e sua condição de pagamento, a disponibilidade e o link afiliado. Isso não envia mensagens.</p>
     <div class="settings-grid">${Object.entries(names)
       .map(
@@ -608,6 +668,7 @@ function renderSettings() {
             await refresh(true);
           })),
     );
+    loadShopeeApi();
     updateConnectionStatus();
   }
   if (settingsTab === 'groups') {
