@@ -122,7 +122,7 @@ test('mensagem agendada carrega a condição de pagamento lida pelo navegador', 
   platform.automation.tick();
   const [delivery] = store.listDeliveries();
   assert.match(delivery.approved_message, /Pix/);
-  assert.match(delivery.approved_message, /100,00/);
+  assert.match(delivery.approved_message, /Por: R\$ 100 no Pix/);
   assert.equal(JSON.parse(delivery.approved_metadata).priceCondition, 'Pix');
 });
 

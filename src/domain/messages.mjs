@@ -275,23 +275,57 @@ export function marketplaceLabel(key) {
   return MARKETPLACES[key]?.label || key;
 }
 
-export function formatOfferMessage(offer) {
-  const fullTitle = String(offer.title || '')
+export function shortMoney(cents) {
+  const whole = cents % 100 === 0;
+  const n = new Intl.NumberFormat('pt-BR', {
+    minimumFractionDigits: whole ? 0 : 2,
+    maximumFractionDigits: whole ? 0 : 2,
+  }).format(cents / 100);
+  return `R$ ${n}`;
+}
+
+export function shortTitle(title) {
+  let t = String(title || '')
     .replace(/\s+/g, ' ')
     .trim();
-  const title =
-    fullTitle.length > 90 ? fullTitle.slice(0, 89).replace(/\s+\S*$/, '') + '…' : fullTitle;
-  const lines = [`*${title}*`];
+  const cut = t.search(/ (?:-|\|) /);
+  if (cut >= 15) t = t.slice(0, cut).trim();
+  if (t.length > 60) t = t.slice(0, 61).replace(/\s+\S*$/, '');
+  return t.replace(/(?:\s+(?:de|com|para|e|-))+$/i, '').trim();
+}
+
+function pageCouponLine(offer, price) {
+  let rules = null;
+  try {
+    rules = JSON.parse(offer.coupon_rules || 'null');
+  } catch {
+    rules = null;
+  }
+  if (!rules || typeof rules !== 'object' || Array.isArray(rules)) rules = {};
+  const hasText = String(offer.page_coupon || '').trim() !== '';
+  if (!hasText && Object.keys(rules).length === 0) return null;
+  const eligibility = rules.eligibility ? String(rules.eligibility).trim() : '';
+  let value = null;
+  const rp = Number(rules.priceCents);
   if (
-    offer.variant &&
-    !/^\d+$/.test(String(offer.variant).trim()) &&
-    !title.toLocaleLowerCase('pt-BR').includes(String(offer.variant).toLocaleLowerCase('pt-BR'))
+    Number.isFinite(rp) &&
+    rp > 0 &&
+    rp < price &&
+    (rules.forPriceCents == null || Number(rules.forPriceCents) === price)
   )
-    lines.push(String(offer.variant).replace(/\s+/g, ' ').trim());
-  lines.push('');
+    value = rp;
+  else if (offer.final_price_cents != null && offer.final_price_cents < price && !eligibility)
+    value = Number(offer.final_price_cents);
+  if (value == null) return '🎟 Cupom disponível na página';
+  return eligibility
+    ? `🎟 Com cupom de ${eligibility}: ${shortMoney(value)}`
+    : `🎟 Com o cupom da página: ${shortMoney(value)}`;
+}
+
+export function formatOfferMessage(offer) {
+  const lines = [shortTitle(offer.title), ''];
   const old = Number(offer.old_price_cents),
     price = Number(offer.price_cents);
-  if (old > price) lines.push(`De ~${money(old)}~`);
   const payment = {
     Pix: 'no Pix',
     Boleto: 'no boleto',
@@ -301,10 +335,10 @@ export function formatOfferMessage(offer) {
   };
   const condition = offer.price_condition || '';
   const paymentText = Object.hasOwn(payment, condition) ? payment[condition] : condition;
-  lines.push(`💰 *${money(price)}*${paymentText ? ` ${paymentText}` : ''}`);
+  const por = `Por: ${shortMoney(price)}${paymentText ? ` ${paymentText}` : ''}`;
+  lines.push(old > price ? `De: ${shortMoney(old)} | ${por} 🔥` : por);
   if (offer.coupon) {
     lines.push(
-      '',
       `🎟 Cupom: *${String(offer.coupon)
         .replace(/[\r\n]+/g, ' ')
         .trim()}*`,
@@ -314,13 +348,11 @@ export function formatOfferMessage(offer) {
     lines.push(
       offer.coupon_condition || 'Confira a elegibilidade e as regras do cupom no checkout.',
     );
+  } else {
+    const line = pageCouponLine(offer, price);
+    if (line) lines.push(line);
   }
   if (offer.note && offer.note !== offer.price_condition) lines.push('', String(offer.note).trim());
-  lines.push(
-    '',
-    `🛒 ${offer.affiliate_url}`,
-    '',
-    'Link afiliado • preço e estoque sujeitos a alteração.',
-  );
+  lines.push('', `🛒 ${offer.affiliate_url}`);
   return lines.join('\n');
 }

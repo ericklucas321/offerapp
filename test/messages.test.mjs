@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { formatOfferMessage } from '../src/domain/messages.mjs';
+import { formatOfferMessage, shortTitle, shortMoney } from '../src/domain/messages.mjs';
 import { couponPrice } from '../src/domain/pricing.mjs';
 import { Store } from '../src/infrastructure/repository.mjs';
 const offer = {
@@ -14,35 +14,118 @@ const offer = {
   affiliate_url: 'https://meli.la/exemplo',
   note: '',
 };
-test('mensagem destaca título/preço, referência informada e preserva link exato', () => {
-  const message = formatOfferMessage(offer);
-  assert.match(message, /^\*Organizador de cozinha\*\n\n/);
-  assert.match(message, /De ~R\$.*100,00~/);
-  assert.match(message, /💰 \*R\$.*80,00\*/);
-  assert.ok(message.includes(offer.affiliate_url));
-  assert.match(message, /Link afiliado/);
-  assert.doesNotMatch(message, /menor preço|últimas unidades|histórico|Cupom|estimativa/i);
+const pageOffer = {
+  title: 'Kit 6 Pratos Rasos de Vidro 26cm Nadir',
+  old_price_cents: 11900,
+  price_cents: 7390,
+  price_condition: 'Pix',
+  final_price_cents: 6651,
+  page_coupon: '10% OFF',
+  coupon_rules: '{"type":"percent","value":10}',
+  affiliate_url: 'https://meli.la/1HJFSrP',
+};
+test('mensagem comercial exata com De/Por e cupom da página', () => {
+  assert.equal(
+    formatOfferMessage(pageOffer),
+    [
+      'Kit 6 Pratos Rasos de Vidro 26cm Nadir',
+      '',
+      'De: R$ 119 | Por: R$ 73,90 no Pix 🔥',
+      '🎟 Com o cupom da página: R$ 66,51',
+      '',
+      '🛒 https://meli.la/1HJFSrP',
+    ].join('\n'),
+  );
 });
-
-test('legenda enxuta reúne preço e pagamento, limita título e mantém variante e link exatos', () => {
+test('sem preço antigo: sem De e sem fogo', () => {
+  const message = formatOfferMessage({ ...pageOffer, old_price_cents: null });
+  assert.match(message, /\nPor: R\$ 73,90 no Pix\n/);
+  assert.doesNotMatch(message, /De:|🔥/);
+});
+test('cupom com elegibilidade', () => {
   const message = formatOfferMessage({
-    ...offer,
-    title:
-      'Cafeteira Italiana Premium Moka 6 Xícaras 300ml Alumínio Café Expresso Manual Casa Portátil Compacta Restaurante Padaria',
-    price_cents: 4108,
+    ...pageOffer,
+    final_price_cents: 7390,
+    coupon_rules: JSON.stringify({
+      type: 'percent',
+      value: 10,
+      eligibility: 'primeira compra',
+      priceCents: 6651,
+      forPriceCents: 7390,
+    }),
+  });
+  assert.match(message, /🎟 Com cupom de primeira compra: R\$ 66,51/);
+});
+test('forma da Task 4: priceCents válido para o preço atual', () => {
+  const message = formatOfferMessage({
+    ...pageOffer,
     old_price_cents: null,
-    price_condition: 'Pix',
-    note: 'Pix',
+    price_cents: 75905,
+    final_price_cents: 75905,
+    coupon_rules: JSON.stringify({
+      type: 'percent',
+      value: 12,
+      priceCents: 66905,
+      forPriceCents: 75905,
+      eligibility: null,
+    }),
+  });
+  assert.match(message, /🎟 Com o cupom da página: R\$ 669,05/);
+});
+test('regra de cupom obsoleta com elegibilidade cai para cupom disponível', () => {
+  const message = formatOfferMessage({
+    ...pageOffer,
+    price_cents: 75905,
+    final_price_cents: 75905,
+    coupon_rules: JSON.stringify({
+      priceCents: 66905,
+      forPriceCents: 80000,
+      eligibility: 'primeira compra',
+    }),
+  });
+  assert.match(message, /🎟 Cupom disponível na página/);
+  assert.doesNotMatch(message, /669|R\$ 66/);
+});
+test('page_coupon sem regra calculável', () => {
+  const message = formatOfferMessage({ ...pageOffer, coupon_rules: '{}', final_price_cents: 7390 });
+  assert.match(message, /🎟 Cupom disponível na página/);
+});
+test('sem cupom da página e sem regra: sem linha de cupom', () => {
+  const message = formatOfferMessage({
+    ...pageOffer,
+    page_coupon: '',
+    coupon_rules: null,
+    final_price_cents: 7390,
+  });
+  assert.doesNotMatch(message, /🎟/);
+});
+test('cupom manual com código mantém formato; variante e rodapé afiliado ausentes', () => {
+  const message = formatOfferMessage({
+    ...pageOffer,
+    page_coupon: '',
+    coupon_rules: null,
+    coupon: 'MELI20',
     variant: 'Cor:Prateado',
   });
-  assert.ok(message.split('\n')[0].length <= 92);
-  assert.match(message, /💰 \*R\$.*41,08\* no Pix/);
-  assert.match(message, /Cor:Prateado/);
-  assert.equal((message.match(/Pix/g) || []).length, 1);
-  assert.ok(message.includes('🛒 ' + offer.affiliate_url));
-  assert.doesNotMatch(message, /Pagamento:|Ver oferta:|\nMercado Livre\n/);
+  assert.match(message, /🎟 Cupom: \*MELI20\*/);
+  assert.match(message, /Com cupom: \*R\$.*66,51\*/);
+  assert.doesNotMatch(message, /Prateado|Link afiliado/);
 });
-
+test('shortTitle e shortMoney', () => {
+  assert.equal(
+    shortTitle(
+      'Fone Bluetooth JBL Tune 520BT Sem Fio Com Microfone - Preto Original Envio Imediato',
+    ),
+    'Fone Bluetooth JBL Tune 520BT Sem Fio Com Microfone',
+  );
+  const long = shortTitle(
+    'Cafeteira Italiana Premium Moka 6 Xícaras 300ml Alumínio Café Expresso Manual Casa Portátil Compacta',
+  );
+  assert.ok(long.length <= 60);
+  assert.doesNotMatch(long, /…|\s(de|com|para|e|-)$/i);
+  assert.equal(shortMoney(11900), 'R$ 119');
+  assert.equal(shortMoney(7390), 'R$ 73,90');
+});
 test('condições específicas de parcelamento permanecem explícitas e preço anunciado não vira Pix', () => {
   assert.match(
     formatOfferMessage({ ...offer, price_condition: 'Parcelado em 10x sem juros (preço total)' }),
@@ -52,25 +135,6 @@ test('condições específicas de parcelamento permanecem explícitas e preço a
     formatOfferMessage({ ...offer, price_condition: 'Preço anunciado' }),
     /no Pix|Pagamento:/,
   );
-});
-
-test('encurtar o título não remove uma voltagem confirmada presente somente no final', () => {
-  const message = formatOfferMessage({
-    ...offer,
-    title: 'Cafeteira ' + 'Modelo completo com detalhes '.repeat(5) + '220V',
-    variant: '220V',
-  });
-  assert.match(message, /\n220V\n/);
-});
-
-test('legenda não apresenta o identificador interno de uma variação como descrição', () => {
-  assert.doesNotMatch(formatOfferMessage({ ...offer, variant: '238475434' }), /238475434/);
-});
-test('sem preço anterior não cria desconto; referência menor/igual também não', () => {
-  for (const old of [null, 8000, 5000]) {
-    const message = formatOfferMessage({ ...offer, old_price_cents: old });
-    assert.doesNotMatch(message, /De ~|% abaixo/);
-  }
 });
 test('cupom sem regras não promete preço final e informa elegibilidade', () => {
   const result = couponPrice(8000, 'TESTE', null);

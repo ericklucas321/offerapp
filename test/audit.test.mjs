@@ -34,7 +34,7 @@ test('auditoria: preço registrado é o da mensagem, mesmo com atualização dur
   await worker.tick();
   const d = store.listDeliveries()[0];
   assert.equal(d.state, 'sent');
-  assert.match(d.sent_message, /100,00/);
+  assert.match(d.sent_message, /Por: R\$ 100 no Pix/);
   assert.equal(d.sent_price_cents, 10000);
 });
 
