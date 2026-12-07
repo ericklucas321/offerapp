@@ -1,5 +1,6 @@
 import { extractProductKey } from '../domain/messages.mjs';
 import { priceInTopic } from '../domain/automatic.mjs';
+import { NICHES } from '../domain/niches.mjs';
 import { inTransaction } from './migrations.mjs';
 function migratePlatform(db) {
   db.exec(`
@@ -246,6 +247,22 @@ function groupFilters(db) {
   }
 }
 
+// Fontes de ofertas de terceiros. Nascem desligadas; o usuário liga e adiciona canais do Telegram.
+function offerSources(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS offer_sources (
+      id INTEGER PRIMARY KEY,
+      kind TEXT NOT NULL CHECK(kind IN ('telegram','promobit')),
+      address TEXT NOT NULL UNIQUE, label TEXT NOT NULL, niche TEXT NOT NULL DEFAULT '',
+      enabled INTEGER NOT NULL DEFAULT 0, last_read_at TEXT, last_error TEXT NOT NULL DEFAULT ''
+    ) STRICT`);
+  const insert = db.prepare(
+    "INSERT OR IGNORE INTO offer_sources(kind,address,label,niche,enabled) VALUES('promobit',?,?,?,0)",
+  );
+  for (const niche of NICHES)
+    for (const source of niche.sources ?? []) insert.run(source.url, source.label, niche.id);
+}
+
 // Ordered migrations after the base schema. Each runs once, in its own transaction, and is
 // recorded in schema_migrations. Add new ones at the end.
 const MIGRATIONS = [
@@ -256,6 +273,7 @@ const MIGRATIONS = [
   { version: 7, up: readIndexes },
   { version: 8, up: pageCouponColumn },
   { version: 9, up: groupFilters },
+  { version: 10, up: offerSources },
 ];
 // The store copies the database before applying anything newer than what it holds.
 export const SCHEMA_VERSION = MIGRATIONS.at(-1).version;
