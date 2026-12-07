@@ -485,3 +485,93 @@ test('reler a oferta não publicada recalcula preço, cupom e "De"', (t) => {
   assert.equal(again.old_price_cents, null);
   assert.equal(JSON.parse(again.coupon_rules).priceCents, 7200);
 });
+
+const searchJobs = (store) =>
+  store.db
+    .prepare(
+      "SELECT marketplace,payload,topic_id FROM browser_jobs WHERE kind='search' ORDER BY id",
+    )
+    .all()
+    .map((r) => ({ marketplace: r.marketplace, topicId: r.topic_id, ...JSON.parse(r.payload) }));
+
+test('grupo com nicho busca cada termo do nicho só nas lojas do grupo', (t) => {
+  const { platform, store } = fixture(t);
+  platform.saveTopic({
+    id: 1,
+    name: 'Casa',
+    keywords: ['cafeteira'],
+    groupIds: ['123@g.us'],
+    enabled: false,
+  });
+  platform.saveGroup({ id: '123@g.us', niches: ['casa'], stores: ['mercadolivre'] }, GROUPS);
+  store.prepare("UPDATE store_connections SET state='ready' WHERE marketplace='amazon'").run();
+  platform.tick();
+  const jobs = searchJobs(store);
+  assert.deepEqual(
+    jobs.map((j) => j.keyword),
+    ['air fryer', 'cafeteira', 'liquidificador', 'aspirador', 'ventilador'],
+  );
+  assert.ok(jobs.every((j) => j.marketplace === 'mercadolivre' && j.niche === 'casa'));
+  assert.ok(jobs.every((j) => j.topicId === null));
+});
+
+test('termo repetido em dois grupos ou nos termos extras gera uma busca só', (t) => {
+  const { platform, store } = fixture(t);
+  bothGroups(store);
+  platform.saveGroup({ id: '123@g.us', niches: ['casa'] }, GROUPS);
+  platform.saveGroup({ id: '456@g.us', niches: ['casa'] }, GROUPS);
+  platform.saveTopic({
+    id: 1,
+    name: 'Casa',
+    keywords: ['cafeteira', 'panela'],
+    groupIds: ['123@g.us'],
+  });
+  platform.tick();
+  const jobs = searchJobs(store);
+  assert.equal(jobs.length, 6);
+  assert.equal(jobs.filter((j) => j.keyword === 'cafeteira').length, 1);
+  const extra = jobs.find((j) => j.keyword === 'panela');
+  assert.equal(extra.niche, null);
+  assert.equal(extra.topicId, 1);
+});
+
+test('termos extras usam as lojas dos grupos ativos do tema', (t) => {
+  const { platform, store } = fixture(t);
+  store.prepare("UPDATE store_connections SET state='ready' WHERE marketplace='amazon'").run();
+  platform.saveGroup({ id: '123@g.us', enabled: false }, GROUPS);
+  platform.saveTopic({
+    id: 1,
+    name: 'Casa',
+    keywords: ['panela'],
+    groupIds: ['123@g.us', '456@g.us'],
+  });
+  platform.tick();
+  assert.deepEqual(
+    searchJobs(store).map((j) => j.marketplace),
+    ['amazon'],
+  );
+});
+
+test('busca de nicho sem tema cria as leituras de produto', (t) => {
+  const { platform, store } = fixture(t);
+  platform.saveGroup({ id: '123@g.us', niches: ['casa'] }, GROUPS);
+  platform.tick();
+  const job = platform.claimJob();
+  platform.completeJob(job.id, { urls: [url] });
+  const products = store.db
+    .prepare("SELECT payload,topic_id FROM browser_jobs WHERE kind='product'")
+    .all();
+  assert.equal(products.length, 1);
+  assert.equal(products[0].topic_id, null);
+  assert.equal(JSON.parse(products[0].payload).productUrl, url);
+});
+
+test('produto lido sem tema entra como oferta e o grupo ativo decide a repetição', (t) => {
+  const { store, product, advance } = fixture(t);
+  const first = product({}, { topicId: null, productUrl: url });
+  assert.ok(first);
+  assert.equal(store.listOffers().length, 1);
+  advance(1000);
+  product({}, { topicId: null, productUrl: url });
+  assert.equal(store.listOffers().length, 1);
+});

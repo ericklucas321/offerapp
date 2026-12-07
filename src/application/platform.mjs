@@ -9,7 +9,7 @@ import { observedPageFields } from '../domain/page-coupon.mjs';
 import { repeatAllowed } from '../domain/rules.mjs';
 import { AutomaticPublication } from './automatic-publication.mjs';
 import { automaticDiscardReason, checkAutomaticDelivery } from '../domain/automatic.mjs';
-import { NICHES_BY_ID, classifyNiches } from '../domain/niches.mjs';
+import { NICHES, NICHES_BY_ID, classifyNiches } from '../domain/niches.mjs';
 import { scoreOffer } from '../domain/offer-score.mjs';
 import { offerPriceCents } from '../domain/group-filter.mjs';
 
@@ -114,6 +114,41 @@ export class Platform {
         keywords: parse(r.keywords),
       }));
   }
+  // Stores a topic's extra terms are searched in: the stores of its enabled groups.
+  topicStores(topic, groups = this.groups()) {
+    const stores = new Set();
+    for (const g of groups)
+      if (g.enabled && topic.groupIds.includes(g.id)) for (const s of g.stores) stores.add(s);
+    return stores;
+  }
+  // Every search the panel's rules ask for: the terms of each enabled group's niches in the
+  // group's stores, plus each enabled topic's extra terms in its groups' stores. A term asked
+  // twice for one store is searched once.
+  searchPlan() {
+    const groups = this.groups().filter((g) => g.enabled);
+    const searches = new Map();
+    const add = (marketplace, keyword, niche, topicId) => {
+      const key = `${marketplace}|${keyword.toLowerCase()}`;
+      if (!searches.has(key)) searches.set(key, { marketplace, keyword, niche, topicId });
+    };
+    for (const g of groups)
+      for (const id of g.niches)
+        for (const keyword of NICHES_BY_ID.get(id)?.search || [])
+          for (const marketplace of g.stores) add(marketplace, keyword, id, null);
+    for (const topic of this.topics().filter((t) => t.enabled))
+      for (const marketplace of this.topicStores(topic, groups))
+        for (const keyword of topic.keywords) add(marketplace, keyword, null, topic.id);
+    return [...searches.values()];
+  }
+  // Stores that have something to search, ready or not.
+  searchStores() {
+    const groups = this.groups().filter((g) => g.enabled);
+    const stores = new Set();
+    for (const g of groups) if (g.niches.length) for (const s of g.stores) stores.add(s);
+    for (const t of this.topics().filter((t) => t.enabled))
+      for (const s of this.topicStores(t, groups)) stores.add(s);
+    return stores;
+  }
   saveGroup(input, knownGroups) {
     const known = knownGroups.find((g) => g.id === input.id);
     requireValue(known && /^\d+(?:-\d+)?@g\.us$/.test(input.id), 'invalid_whatsapp_group');
@@ -191,7 +226,7 @@ export class Platform {
     const {
       name,
       keywords,
-      stores,
+      stores = Object.keys(STORES),
       groupIds,
       minCents = 0,
       maxCents = null,
@@ -274,13 +309,13 @@ export class Platform {
   status() {
     const topics = this.topics();
     const connections = this.store.prepare('SELECT * FROM store_connections').all();
-    const activeStores = new Set(topics.filter((t) => t.enabled).flatMap((t) => t.stores));
+    const activeStores = this.searchStores();
     const blocked = connections.filter(
       (c) => activeStores.has(c.marketplace) && c.state !== 'ready',
     );
     const ready = connections.some((c) => activeStores.has(c.marketplace) && c.state === 'ready');
-    const searchBlockedReason = !topics.some((t) => t.enabled)
-      ? 'Configure e ative um tema para pesquisar.'
+    const searchBlockedReason = !activeStores.size
+      ? 'Escolha nichos em um grupo ativo ou cadastre termos extras para pesquisar.'
       : !ready
         ? blocked
             .map((c) => `${STORES[c.marketplace]}: ${c.last_error || 'valide a conexão da loja'}`)
@@ -290,6 +325,7 @@ export class Platform {
       operationActive: this.store.operationActive(),
       groups: this.groups(),
       topics,
+      niches: NICHES.map(({ id, label }) => ({ id, label })),
       connections,
       searchBlockedReason,
       lastSearchError:
@@ -620,7 +656,11 @@ export class Platform {
     this.expireJobs();
     if (this.diagnostic(marketplace).state === 'running') return this.diagnostic(marketplace);
     const keyword =
-      this.topics().find((t) => t.enabled && t.stores.includes(marketplace))?.keywords[0] ||
+      this.topics().find((t) => t.enabled && this.topicStores(t).has(marketplace))?.keywords[0] ||
+      NICHES_BY_ID.get(
+        this.groups().find((g) => g.enabled && g.niches.length && g.stores.includes(marketplace))
+          ?.niches[0],
+      )?.search[0] ||
       DEFAULT_PROBE_KEYWORD;
     const id = this.addJob(marketplace, 'search', { keyword, diagnostic: true });
     this.store.setSetting(`diagnostic_job_${marketplace}`, String(id));
@@ -823,7 +863,9 @@ export class Platform {
       } else if (job.kind === 'search') {
         requireValue(Array.isArray(result.urls) && result.urls.length <= 20);
         const topic = this.topics().find((t) => t.id === job.topic_id);
-        if (topic?.enabled)
+        // A niche search has no topic; an extra-terms search stops with its topic.
+        const active = job.topic_id === null || topic?.enabled;
+        if (active)
           for (const productUrl of new Set(result.urls)) {
             // One unrecognised link must not discard the search or suspend the store.
             if (
@@ -833,7 +875,7 @@ export class Platform {
               continue;
             const exists = this.store
               .prepare(
-                "SELECT 1 FROM browser_jobs WHERE marketplace=? AND payload=? AND topic_id=? AND state IN ('pending','running')",
+                "SELECT 1 FROM browser_jobs WHERE marketplace=? AND payload=? AND topic_id IS ? AND state IN ('pending','running')",
               )
               .get(job.marketplace, JSON.stringify({ productUrl }), job.topic_id);
             if (!exists)
@@ -843,7 +885,7 @@ export class Platform {
         this.recordRead(job, {
           decision: 'search',
           title: keyword,
-          reason: topic?.enabled
+          reason: active
             ? `${new Set(result.urls).size} produto(s) encontrado(s) para "${keyword}"`
             : 'Tema desativado; resultados ignorados',
         });
@@ -1074,7 +1116,6 @@ export class Platform {
           this.groups().some(
             (g) =>
               g.enabled &&
-              (!topic || topic.groupIds.includes(g.id)) &&
               repeatAllowed(
                 this.store.lastPublication(
                   normalized.productKey,
@@ -1255,27 +1296,15 @@ export class Platform {
     )
       return;
     let created = 0;
-    for (const topic of this.topics().filter((t) => t.enabled))
-      for (const marketplace of topic.stores) {
-        if (!this.connectionReady(marketplace)) continue;
-        for (const keyword of topic.keywords) {
-          this.addJob(
-            marketplace,
-            'search',
-            { keyword, minCents: topic.min_cents, maxCents: topic.max_cents },
-            { topicId: topic.id },
-          );
-          created++;
-        }
-      }
+    for (const { marketplace, keyword, niche, topicId } of this.searchPlan()) {
+      if (!this.connectionReady(marketplace)) continue;
+      this.addJob(marketplace, 'search', { keyword, niche }, { topicId });
+      created++;
+    }
     // A store suspended by a failed read is tested again once per cycle with its last product,
     // so a session restored in the browser brings the operation back without the user.
     let probes = 0;
-    for (const marketplace of new Set(
-      this.topics()
-        .filter((t) => t.enabled)
-        .flatMap((t) => t.stores),
-    )) {
+    for (const marketplace of this.searchStores()) {
       const connection = this.store
         .prepare('SELECT state FROM store_connections WHERE marketplace=?')
         .get(marketplace);

@@ -65,14 +65,13 @@ try {
     assert.equal(fixture.platform.groups()[0].enabled, 1);
   });
 
-  await step('Tema com faixa de preço e grupo de destino', async () => {
+  await step('Termos extras de busca e grupo de destino', async () => {
     await page.locator('[data-settings-tab="topics"]').click();
     await page.locator('#topicForm [name=name]').fill('Casa');
     await page.locator('#topicForm [name=keywords]').fill('cafeteira, panela');
-    await page.locator('#topicForm [name=maxPrice]').fill('300');
     await page.locator('#topicForm [name=groupIds]').check();
-    await page.getByRole('button', { name: 'Salvar tema' }).click();
-    await waitToast('Tema salvo');
+    await page.getByRole('button', { name: 'Salvar termos' }).click();
+    await waitToast('Termos salvos');
     assert.equal(fixture.platform.topics().length, 1);
     assert.equal(await page.locator('#automaticForm').count(), 0);
   });

@@ -43,8 +43,9 @@
                 <p class="eyebrow">OPERAÇÃO</p>
                 <h1 id="operationTitle">Busca e envio automáticos.</h1>
                 <p>
-                  O Offer pesquisa os temas a cada 30 minutos e envia o que cumpre as regras de cada
-                  tema e grupo. Um link adicionado aqui segue as mesmas regras.
+                  O Offer pesquisa os nichos dos grupos e os termos extras a cada 30 minutos e envia
+                  o que cumpre as regras de cada grupo. Um link adicionado aqui segue as mesmas
+                  regras.
                 </p>
               </div>
             </div>
@@ -66,8 +67,8 @@
             <form id="linkForm" class="settings-card">
               <h2>Adicionar por link</h2>
               <p class="muted">
-                Cole o link de um produto e escolha o tema. O navegador lê preço, estoque e gera o
-                link afiliado; o tema define palavras-chave, faixa de preço, lojas e grupos.
+                Cole o link de um produto e escolha os termos extras. O navegador lê preço, estoque
+                e gera o link afiliado; os grupos do item decidem o envio.
               </p>
               <div class="fields-row">
                 <label class="field-label"
@@ -78,7 +79,9 @@
                     maxlength="2048"
                     placeholder="https://…"
                 /></label>
-                <label class="field-label">Tema<select name="topicId" required></select></label>
+                <label class="field-label"
+                  >Termos extras<select name="topicId" required></select
+                ></label>
               </div>
               <div class="form-actions"><button type="submit">Adicionar link</button></div>
             </form>
@@ -160,13 +163,15 @@
               <div>
                 <p class="eyebrow">DO SEU JEITO</p>
                 <h1 id="settingsTitle">Prepare sua operação.</h1>
-                <p>Conecte suas contas, habilite os grupos e defina os temas e preços.</p>
+                <p>
+                  Conecte suas contas, habilite os grupos e defina nichos, preços e termos extras.
+                </p>
               </div>
             </div>
             <div class="settings-tabs" aria-label="Etapas de configuração">
               <button data-settings-tab="connections" aria-current="step">1. Conexões</button
               ><button data-settings-tab="groups">2. Grupos</button
-              ><button data-settings-tab="topics">3. Temas e preços</button>
+              ><button data-settings-tab="topics">3. Termos extras de busca</button>
             </div>
             <div id="settingsContent"></div>
           </section>

@@ -274,3 +274,26 @@ test('/api/health informa a pasta do banco', async (t) => {
   const health = await (await fetch(base + '/api/health')).json();
   assert.equal(health.dataDir, store.dataDir);
 });
+
+test('grupo aceita e devolve nichos, lojas, faixa, desconto e nota; nicho desconhecido é recusado', async (t) => {
+  const { post } = await fixture(t);
+  const body = {
+    id: '123@g.us',
+    niches: ['casa', 'pet'],
+    stores: ['mercadolivre', 'amazon'],
+    minCents: 500,
+    maxCents: 90000,
+    minDiscount: 30,
+    minScore: 40,
+  };
+  const r = await post('/api/platform/groups', body);
+  assert.equal(r.status, 200);
+  const group = (await r.json()).groups.find((g) => g.id === '123@g.us');
+  assert.deepEqual(group.niches, ['casa', 'pet']);
+  assert.deepEqual(group.stores, ['mercadolivre', 'amazon']);
+  assert.equal(group.min_cents, 500);
+  assert.equal(group.max_cents, 90000);
+  assert.equal(group.min_discount, 30);
+  assert.equal(group.min_score, 40);
+  assert.equal((await post('/api/platform/groups', { ...body, niches: ['nada'] })).status, 400);
+});

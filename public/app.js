@@ -157,8 +157,8 @@ function setupStep() {
     return ['Valide uma loja com um produto real da sua conta afiliada.', 'connections'];
   if (view.whatsapp?.state !== 'connected' || !groups().length)
     return ['Conecte o WhatsApp e habilite seus grupos.', 'groups'];
-  if (!(p.topics || []).some((t) => t.enabled))
-    return ['Defina os temas, a faixa de preço e os grupos de cada tema.', 'topics'];
+  if (!groups().some((g) => g.niches?.length) && !(p.topics || []).some((t) => t.enabled))
+    return ['Escolha os nichos de cada grupo ou cadastre termos extras de busca.', 'groups'];
   return null;
 }
 function header() {
@@ -194,7 +194,7 @@ function renderOperation() {
     topics = (p.topics || []).filter((t) => t.enabled);
   select.innerHTML = topics.length
     ? topics.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('')
-    : '<option value="">Crie um tema ativo primeiro</option>';
+    : '<option value="">Cadastre termos extras ativos primeiro</option>';
   if (topics.some((t) => String(t.id) === chosen)) select.value = chosen;
   const links = view.links || [];
   $('linkRows').innerHTML = links.length
@@ -640,6 +640,12 @@ function renderSettings() {
                 start_minute: 480,
                 end_minute: 1320,
                 interval_minutes: 60,
+                niches: [],
+                stores: Object.keys(names),
+                min_cents: 0,
+                max_cents: null,
+                min_discount: 20,
+                min_score: 0,
               }),
             );
             bindGroups();
@@ -655,18 +661,9 @@ function renderSettings() {
   }
   if (settingsTab === 'topics') {
     const topics = view.platform?.topics || [];
-    target.innerHTML = `<div class="settings-grid"><article class="settings-card"><h2 id="topicFormTitle">Novo tema</h2><p>Escolha o que buscar e em quais grupos essas ofertas fazem sentido.</p><form id="topicForm"><input name="id" type="hidden"><label>Nome do tema<input name="name" required maxlength="100" placeholder="Ex.: Casa e cozinha"></label><label>Palavras-chave, separadas por vírgula<input name="keywords" required placeholder="Ex.: cafeteira, panela, organizador"></label><div class="fields-row"><label class="field-label">Preço mínimo (R$)<input name="minPrice" type="number" min="0" step="0.01" value="0" required></label><label class="field-label">Preço máximo (opcional)<input name="maxPrice" type="number" min="0" step="0.01"></label></div><span class="field-label">Lojas</span><div class="check-list">${Object.entries(
-      names,
-    )
-      .map(
-        ([key, label]) =>
-          `<label class="check"><input name="stores" type="checkbox" value="${key}" ${key === 'mercadolivre' ? 'checked' : ''}>${label}</label>`,
-      )
-      .join(
-        '',
-      )}</div><span class="field-label">Grupos de destino</span><div class="check-list">${groupChecks('groupIds')}</div><label class="check"><input name="enabled" type="checkbox" checked> Tema ativo</label><div class="form-actions"><button type="submit">Salvar tema</button><button type="button" id="resetTopic" class="text-button">Limpar</button></div></form></article><div>${topics.length ? topics.map((t) => `<article class="settings-card"><div class="card-heading"><h3>${esc(t.name)}</h3><span class="badge ${t.enabled ? '' : 'neutral'}">${t.enabled ? 'Ativo' : 'Pausado'}</span></div><p>${esc(t.keywords.join(', '))}</p><small>${money(t.min_cents)}${t.max_cents !== null ? ' a ' + money(t.max_cents) : ' em diante'}<br>${esc(t.stores.map((s) => names[s]).join(' · '))}<br>${esc(groupNames(t.groupIds))}</small><div class="form-actions"><button class="secondary small" data-edit-topic="${t.id}">Editar tema</button></div></article>`).join('') : empty('Quais ofertas combinam com seu público?', 'Crie seu primeiro tema e escolha os grupos de destino.')}</div></div>`;
+    target.innerHTML = `<div class="settings-grid"><article class="settings-card"><h2 id="topicFormTitle">Novos termos extras</h2><p>Os nichos de cada grupo já têm suas buscas. Aqui entram termos a mais. Faixa de preço e lojas vêm do grupo.</p><form id="topicForm"><input name="id" type="hidden"><label>Nome<input name="name" required maxlength="100" placeholder="Ex.: Casa e cozinha"></label><label>Termos de busca, separados por vírgula<input name="keywords" required placeholder="Ex.: cafeteira, panela, organizador"></label><span class="field-label">Grupos de destino</span><div class="check-list">${groupChecks('groupIds')}</div><label class="check"><input name="enabled" type="checkbox" checked> Ativo</label><div class="form-actions"><button type="submit">Salvar termos</button><button type="button" id="resetTopic" class="text-button">Limpar</button></div></form></article><div>${topics.length ? topics.map((t) => `<article class="settings-card"><div class="card-heading"><h3>${esc(t.name)}</h3><span class="badge ${t.enabled ? '' : 'neutral'}">${t.enabled ? 'Ativo' : 'Pausado'}</span></div><p>${esc(t.keywords.join(', '))}</p><small>${esc(groupNames(t.groupIds))}</small><div class="form-actions"><button class="secondary small" data-edit-topic="${t.id}">Editar termos</button></div></article>`).join('') : empty('Quer buscar algo além dos nichos?', 'Cadastre termos extras e escolha os grupos de destino.')}</div></div>`;
     const form = $('topicForm');
-    bindSaveFeedback(form, 'Salvar tema');
+    bindSaveFeedback(form, 'Salvar termos');
     form.onsubmit = (e) => {
       e.preventDefault();
       act(e.submitter, async () => {
@@ -678,22 +675,19 @@ function renderSettings() {
             .split(',')
             .map((v) => v.trim())
             .filter(Boolean),
-          minCents: Math.round(Number(f.minPrice.value) * 100),
-          maxCents: f.maxPrice.value ? Math.round(Number(f.maxPrice.value) * 100) : null,
-          stores: [...form.querySelectorAll('[name=stores]:checked')].map((v) => v.value),
           groupIds: [...form.querySelectorAll('[name=groupIds]:checked')].map((v) => v.value),
           enabled: f.enabled.checked,
         });
         settingsRendered = false;
         await refresh(true);
-        toast('Tema salvo. Será usado nas próximas buscas e nos links adicionados.');
+        toast('Termos salvos. Entram nas próximas buscas e nos links adicionados.');
       });
     };
     $('resetTopic').onclick = () => {
       form.reset();
       form.elements.id.value = '';
-      $('topicFormTitle').textContent = 'Novo tema';
-      actionState(form.querySelector('button[type=submit]'), 'Salvar tema');
+      $('topicFormTitle').textContent = 'Novos termos extras';
+      actionState(form.querySelector('button[type=submit]'), 'Salvar termos');
     };
     target.querySelectorAll('[data-edit-topic]').forEach(
       (b) =>
@@ -703,24 +697,33 @@ function renderSettings() {
           f.id.value = t.id;
           f.name.value = t.name;
           f.keywords.value = t.keywords.join(', ');
-          f.minPrice.value = t.min_cents / 100;
-          f.maxPrice.value = t.max_cents === null ? '' : t.max_cents / 100;
           f.enabled.checked = !!t.enabled;
-          form
-            .querySelectorAll('[name=stores]')
-            .forEach((c) => (c.checked = t.stores.includes(c.value)));
           form
             .querySelectorAll('[name=groupIds]')
             .forEach((c) => (c.checked = t.groupIds.includes(c.value)));
-          $('topicFormTitle').textContent = 'Editar tema';
-          actionState(form.querySelector('button[type=submit]'), 'Salvar alterações do tema');
+          $('topicFormTitle').textContent = 'Editar termos extras';
+          actionState(form.querySelector('button[type=submit]'), 'Salvar alterações dos termos');
           f.name.focus();
         }),
     );
   }
 }
 function groupForm(g) {
-  return `<form class="settings-card" data-group-form="${esc(g.id)}"><h3>${esc(g.name)}</h3><label class="check"><input name="enabled" type="checkbox" ${g.enabled ? 'checked' : ''}> Enviar ofertas a este grupo</label><div class="fields-row"><label class="field-label">Início<input name="start" type="time" required value="${time(g.start_minute)}"></label><label class="field-label">Fim<input name="end" type="time" required value="${time(g.end_minute)}"></label></div><label>Intervalo entre envios (minutos)<input name="interval" type="number" min="1" max="1440" required value="${g.interval_minutes}"></label><p class="muted">Alterar as regras cancela os envios agendados deste grupo; eles são reavaliados automaticamente.</p><button type="submit" class="secondary">Salvar grupo</button></form>`;
+  const niches = g.niches ?? [],
+    stores = g.stores ?? Object.keys(names),
+    minCents = g.min_cents ?? 0,
+    minDiscount = g.min_discount ?? 20,
+    minScore = g.min_score ?? 0;
+  return `<form class="settings-card" data-group-form="${esc(g.id)}"><h3>${esc(g.name)}</h3><label class="check"><input name="enabled" type="checkbox" ${g.enabled ? 'checked' : ''}> Enviar ofertas a este grupo</label><div class="fields-row"><label class="field-label">Início<input name="start" type="time" required value="${time(g.start_minute)}"></label><label class="field-label">Fim<input name="end" type="time" required value="${time(g.end_minute)}"></label></div><label>Intervalo entre envios (minutos)<input name="interval" type="number" min="1" max="1440" required value="${g.interval_minutes}"></label><span class="field-label">Nichos</span><div class="check-list">${(view.platform?.niches || []).map((n) => `<label class="check"><input name="niches" type="checkbox" value="${esc(n.id)}" ${niches.includes(n.id) ? 'checked' : ''}>${esc(n.label)}</label>`).join('')}</div><span class="field-label">Lojas</span><div class="check-list">${Object.entries(
+    names,
+  )
+    .map(
+      ([key, label]) =>
+        `<label class="check"><input name="stores" type="checkbox" value="${key}" ${stores.includes(key) ? 'checked' : ''}>${label}</label>`,
+    )
+    .join(
+      '',
+    )}</div><div class="fields-row"><label class="field-label">Preço mínimo (R$)<input name="minPrice" type="number" min="0" step="0.01" value="${minCents / 100}" required></label><label class="field-label">Preço máximo (opcional)<input name="maxPrice" type="number" min="0" step="0.01" value="${g.max_cents == null ? '' : g.max_cents / 100}"></label></div><div class="fields-row"><label class="field-label">Desconto mínimo (%)<input name="minDiscount" type="number" min="0" max="100" step="1" value="${minDiscount}" required></label><label class="field-label">Nota mínima (0 a 100)<input name="minScore" type="number" min="0" max="100" step="1" value="${minScore}" required></label></div><p class="muted">Oferta sem preço "De" na página conta como 0% de desconto. Com o desconto mínimo acima de 0, ela não é enviada a este grupo.</p><p class="muted">Alterar as regras cancela os envios agendados deste grupo; eles são reavaliados automaticamente.</p><button type="submit" class="secondary">Salvar grupo</button></form>`;
 }
 function bindGroups() {
   document.querySelectorAll('[data-group-form]').forEach((form) => {
@@ -738,13 +741,19 @@ function bindGroups() {
           startMinute: minutes(f.start.value),
           endMinute: minutes(f.end.value),
           intervalMinutes: Number(f.interval.value),
+          niches: [...form.querySelectorAll('[name=niches]:checked')].map((v) => v.value),
+          stores: [...form.querySelectorAll('[name=stores]:checked')].map((v) => v.value),
+          minCents: Math.round(Number(f.minPrice.value) * 100),
+          maxCents: f.maxPrice.value ? Math.round(Number(f.maxPrice.value) * 100) : null,
+          minDiscount: Number(f.minDiscount.value),
+          minScore: Number(f.minScore.value),
         });
         await refresh(true);
         const unchanged = submittedValues === JSON.stringify([...new FormData(form)]);
         if (unchanged) markSaved(form, 'Salvo');
         toast(
           unchanged
-            ? 'Grupo salvo com seus horários e intervalo.'
+            ? 'Grupo salvo com seus horários, nichos e regras.'
             : 'Grupo salvo. Há novas alterações neste formulário que ainda precisam ser salvas.',
         );
       });
@@ -827,13 +836,14 @@ $('linkForm').onsubmit = (e) => {
   e.preventDefault();
   act(e.submitter, async () => {
     const f = $('linkForm').elements;
-    if (!f.topicId.value) throw new Error('Crie um tema ativo antes de adicionar links.');
+    if (!f.topicId.value)
+      throw new Error('Cadastre termos extras ativos antes de adicionar links.');
     await api('/api/links', { productUrl: f.productUrl.value, topicId: Number(f.topicId.value) });
     f.productUrl.value = '';
     await refresh(true);
     toast(
       view.platform?.operationActive
-        ? 'Link adicionado. O navegador lerá o produto e aplicará as regras do tema.'
+        ? 'Link adicionado. O navegador lerá o produto e aplicará as regras dos grupos.'
         : 'Link adicionado. A leitura começa quando a operação for iniciada.',
     );
   });
