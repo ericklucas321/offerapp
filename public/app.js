@@ -68,11 +68,11 @@ function toast(message, bad = false) {
   $('toast').hidden = false;
   if (!bad) toastTimer = setTimeout(() => ($('toast').hidden = true), 6500);
 }
-async function api(path, data, method = data === undefined ? 'GET' : 'POST') {
+async function api(path, data, method = data === undefined ? 'GET' : 'POST', timeoutMs = 12000) {
   const response = await fetch(path, {
     method,
     headers: { 'content-type': 'application/json' },
-    signal: AbortSignal.timeout(12000),
+    signal: AbortSignal.timeout(timeoutMs),
     ...(data === undefined ? {} : { body: JSON.stringify(data) }),
   });
   const body = await response.json();
@@ -128,7 +128,7 @@ async function loadShopeeApi() {
     act(e.currentTarget, async () => {
       shopeeApiMessage('');
       try {
-        const r = await api('/api/settings/shopee-api/test', {});
+        const r = await api('/api/settings/shopee-api/test', {}, 'POST', 20000);
         if (!r.ok) throw new Error(r.message);
         shopeeApiMessage('Link gerado: ' + r.link);
       } catch (err) {

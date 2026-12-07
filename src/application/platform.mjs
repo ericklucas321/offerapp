@@ -689,13 +689,21 @@ export class Platform {
       )
       .get(this.store.operationActive() ? 1 : 0);
     if (!job) return null;
+    // A job queued while the API was usable must not depend on it once it is not (failure, removal).
+    let payload = JSON.parse(job.payload);
+    if (payload.apiLink === true && !this.shopeeApiUsable()) {
+      delete payload.apiLink;
+      this.store
+        .prepare('UPDATE browser_jobs SET payload=? WHERE id=?')
+        .run(JSON.stringify(payload), job.id);
+    }
     const claimed = this.store
       .prepare(
         "UPDATE browser_jobs SET state='running',leased_until=? WHERE id=? AND state='pending'",
       )
       .run(new Date(this.now() + 180000).toISOString(), job.id);
     if (claimed.changes !== 1) return null;
-    return { ...job, payload: JSON.parse(job.payload) };
+    return { ...job, payload };
   }
   suspendStore(marketplace, reason) {
     this.store
@@ -789,6 +797,15 @@ export class Platform {
       o.affiliateUrl
     )
       return this.completeJob(id, result);
+    if (!this.shopeeApiUsable()) {
+      // The API went down (or was removed) while this read ran: read the product again with the page generator.
+      this.completeJob(id, { error: SHOPEE_API_FAILED, code: 'shopee_api_failed' });
+      if (job.kind === 'product') {
+        const { apiLink, ...rest } = payload;
+        this.addJob(job.marketplace, 'product', rest, { topicId: job.topic_id });
+      }
+      return;
+    }
     const { appId, secret } = this.shopeeApiCredentials();
     let link = '';
     try {

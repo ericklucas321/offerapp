@@ -57,3 +57,51 @@ test('shopeeShortLink: errors, resposta vazia e falha de rede viram shopee_api_f
       (e) => e.message === 'shopee_api_failed' && !String(e.stack).includes('SEGREDO'),
     );
 });
+
+test('shopeeShortLink só aceita link curto https da Shopee', async () => {
+  for (const bad of [
+    'https://evil.example/x',
+    'https://shopee.com.br/product/1/2',
+    'http://s.shopee.com.br/a',
+  ])
+    await assert.rejects(
+      shopeeShortLink({
+        appId: 'A',
+        secret: 'S',
+        originUrl,
+        fetchImpl: respond({ data: { generateShortLink: { shortLink: bad } } }),
+      }),
+      /shopee_api_failed/,
+    );
+  assert.equal(
+    await shopeeShortLink({
+      appId: 'A',
+      secret: 'S',
+      originUrl,
+      fetchImpl: respond({ data: { generateShortLink: { shortLink: 'https://shope.ee/x' } } }),
+    }),
+    'https://shope.ee/x',
+  );
+});
+
+test('shopeeShortLink escapa aspas e barras da URL no corpo', async () => {
+  const weird = 'https://shopee.com.br/product/1/2?q="a"\\b';
+  let body;
+  await shopeeShortLink({
+    appId: 'A',
+    secret: 'S',
+    originUrl: weird,
+    fetchImpl: async (_u, init) => {
+      body = init.body;
+      return {
+        ok: true,
+        json: async () => ({
+          data: { generateShortLink: { shortLink: 'https://s.shopee.com.br/z' } },
+        }),
+      };
+    },
+  });
+  const { query } = JSON.parse(body);
+  assert.ok(query.includes(`originUrl:${JSON.stringify(weird)}`));
+  assert.ok(query.includes('\\"a\\"\\\\b'));
+});

@@ -891,3 +891,50 @@ test('segredo da Shopee: vazio mantém, remover limpa, status nunca o devolve', 
   assert.deepEqual(platform.shopeeApiStatus(), { configured: false, appId: '' });
   assert.equal(platform.shopeeApiCredentials().secret, '');
 });
+
+test('jobs já na fila respeitam a queda da API da Shopee e a remoção', async (t) => {
+  const { platform, store, observation } = shopeeSetup(t);
+  const u2 = 'https://shopee.com.br/product/123/789';
+  const first = platform.addJob('shopee', 'product', { productUrl: shopeeUrl });
+  const queued = platform.addJob('shopee', 'product', { productUrl: u2 });
+  platform.claimJob();
+  await platform.completeJobWithApi(
+    first,
+    { observation: observation(shopeeUrl, { affiliateUrl: undefined }) },
+    { fetchImpl: apiFail },
+  );
+  const next = platform.claimJob();
+  assert.equal(next.id, queued);
+  assert.equal(next.payload.apiLink, undefined);
+  assert.equal(
+    JSON.parse(store.prepare('SELECT payload FROM browser_jobs WHERE id=?').get(queued).payload)
+      .apiLink,
+    undefined,
+  );
+  // Remover: a job queued with apiLink is claimed without it.
+  platform.saveShopeeApi({ appId: 'APP1', secret: 'SEGREDO' });
+  const q2 = platform.addJob('shopee', 'product', {
+    productUrl: 'https://shopee.com.br/product/1/2',
+  });
+  platform.saveShopeeApi({ remove: true });
+  assert.equal(platform.claimJob().payload.apiLink, undefined);
+  assert.ok(q2);
+});
+
+test('API caiu durante a leitura: o produto é lido de novo pelo gerador da página', async (t) => {
+  const { platform, store, observation } = shopeeSetup(t);
+  const id = platform.addJob('shopee', 'product', { productUrl: shopeeUrl });
+  platform.claimJob();
+  platform.saveShopeeApi({ remove: true });
+  let called = false;
+  await platform.completeJobWithApi(
+    id,
+    { observation: observation(shopeeUrl, { affiliateUrl: undefined }) },
+    { fetchImpl: async () => ((called = true), apiFail()) },
+  );
+  assert.equal(called, false);
+  assert.equal(store.prepare('SELECT state FROM browser_jobs WHERE id=?').get(id).state, 'failed');
+  const retry = platform.claimJob();
+  assert.equal(retry.payload.productUrl, shopeeUrl);
+  assert.equal(retry.payload.apiLink, undefined);
+});
