@@ -46,3 +46,17 @@ test('classifyNiches respects word boundaries for short words', () => {
   assert.ok(classifyNiches('Coleira Pet grande').includes('pet'));
   assert.ok(!classifyNiches('Cachecol de lã').includes('tech'));
 });
+
+test('"Jogo" de cozinha e Tramontina são casa, não games nem ferramentas', () => {
+  for (const title of [
+    'Jogo 6 Garfos De Mesa Leme Aço Inox E Cabo Preto',
+    'Jogo De Talheres 24 Peças Aço Inox Garfo Faca',
+    'Jogo de Jantar 20 Peças',
+    'Tramontina Ipanema Vermelho 24 Peças',
+    'Kit 6 Pratos Rasos de Vidro 26cm Nadir',
+  ]) {
+    assert.deepEqual(classifyNiches(title), ['casa'], title);
+  }
+  assert.ok(classifyNiches('Jogo PS5 EA Sports FC 25').includes('games'));
+  assert.ok(classifyNiches('Jogo de Chaves Combinadas 12 Peças').includes('ferramentas'));
+});
