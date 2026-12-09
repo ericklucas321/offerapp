@@ -88,6 +88,17 @@ try {
   assert.equal(doc.buyEnabled, true);
   results.push('aviso escondido no botão');
 
+  // Text hidden with display:none (spinner) inside the button is not part of the label.
+  doc = await read(
+    buyBox('Estoque disponível').replace(
+      '<button>Comprar agora</button>',
+      '<button><span class="andes-button__content">Comprar agora</span><div class="andes-spinner" style="display:none"><span>Carregando</span></div></button>',
+    ) + '</div>',
+  );
+  assert.equal(doc.buyButtonCount, 1, 'spinner escondido no botão não muda o rótulo');
+  assert.equal(doc.buyEnabled, true);
+  results.push('spinner escondido no botão');
+
   doc = await read(buyBox('Sem estoque') + '</div>');
   assert.equal(doc.stock, false);
   assert.equal(doc.stockUnavailable, true);
@@ -134,4 +145,4 @@ try {
 } finally {
   await browser.close();
 }
-console.log(`Leitor de estoque: ${results.length}/11 cenários (${results.join(', ')})`);
+console.log(`Leitor de estoque: ${results.length}/12 cenários (${results.join(', ')})`);

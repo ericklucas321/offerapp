@@ -2,7 +2,8 @@ export const STORE_ADAPTERS = {
   mercadolivre: {
     label: 'Mercado Livre',
     // The store's own discount filter ("Mais de 20% OFF"): it only offers these ranges, so the
-    // group's minimum is rounded down and the search never asks for more than the group does.
+    // requested minimum is rounded down. The server already sends a floor below every group's
+    // minimum in this store (see Platform.searchPlan).
     search: (q, { minDiscount = 0 } = {}) => {
       const range = [70, 60, 50, 40, 30, 25, 20, 15, 10].find((d) => d <= minDiscount);
       const filter = range ? `_Discount_${range}-100_NoIndex_True` : '';
@@ -59,7 +60,8 @@ export function findProducts(marketplace) {
     if (urls.size >= 20) break;
   }
   if (!urls.size) {
-    if (/não encontramos resultados|nenhum resultado|no results for/i.test(text)) return [];
+    if (/não encontramos resultados|nenhum resultado|não há anúncios|no results for/i.test(text))
+      return [];
     return null;
   }
   return [...urls];

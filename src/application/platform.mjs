@@ -58,6 +58,9 @@ const AFFILIATE_STREAK_LIMIT = 3;
 const RETRY_CODES = new Set([...TRANSIENT_CODES, ...AFFILIATE_CODES]);
 const REFRESH_FAILURE_LIMIT = 3;
 const DEFAULT_PROBE_KEYWORD = 'fone de ouvido bluetooth';
+// Points taken off the store's discount filter so a listing whose page coupon lifts it to a
+// group's minimum still comes back from the search.
+const SEARCH_COUPON_MARGIN = 15;
 // A Mercado Livre catalog link (/p/MLB…) without wid names a product, not a listing: the
 // extension reads the listing the page sells and returns the same catalog link with its wid.
 function catalogListingOf(marketplace, requested, observed) {
@@ -129,29 +132,42 @@ export class Platform {
   }
   // Every search the panel's rules ask for: the terms of each enabled group's niches in the
   // group's stores, plus each enabled topic's extra terms in its groups' stores. A term asked
-  // twice for one store is searched once, with the smallest minimum discount of the groups
-  // asking for it (the store filters by discount, so no group loses offers it would accept).
+  // twice for one store is searched once.
+  //
+  // The store may filter its results by discount (minDiscount). Found offers go to every group
+  // the title fits, not only to the groups that asked for the term, and a page coupon can raise
+  // the discount past what the store filters on. So the filter is the smallest minimum of all
+  // enabled groups in that store, less a margin for coupons.
   searchPlan() {
     const groups = this.groups().filter((g) => g.enabled);
+    const storeFloor = new Map();
+    for (const g of groups)
+      for (const marketplace of g.stores)
+        storeFloor.set(
+          marketplace,
+          Math.min(storeFloor.get(marketplace) ?? Infinity, g.min_discount),
+        );
+    const minDiscount = (marketplace) =>
+      Math.max(0, (storeFloor.get(marketplace) ?? 0) - SEARCH_COUPON_MARGIN);
     const searches = new Map();
-    const add = (marketplace, keyword, niche, topicId, minDiscount) => {
+    const add = (marketplace, keyword, niche, topicId) => {
       const key = `${marketplace}|${keyword.toLowerCase()}`;
-      const known = searches.get(key);
-      if (!known) searches.set(key, { marketplace, keyword, niche, topicId, minDiscount });
-      else known.minDiscount = Math.min(known.minDiscount, minDiscount);
+      if (!searches.has(key))
+        searches.set(key, {
+          marketplace,
+          keyword,
+          niche,
+          topicId,
+          minDiscount: minDiscount(marketplace),
+        });
     };
     for (const g of groups)
       for (const id of g.niches)
         for (const keyword of NICHES_BY_ID.get(id)?.search || [])
-          for (const marketplace of g.stores) add(marketplace, keyword, id, null, g.min_discount);
-    for (const topic of this.topics().filter((t) => t.enabled)) {
-      const minDiscount = Math.min(
-        ...groups.filter((g) => topic.groupIds.includes(g.id)).map((g) => g.min_discount),
-      );
+          for (const marketplace of g.stores) add(marketplace, keyword, id, null);
+    for (const topic of this.topics().filter((t) => t.enabled))
       for (const marketplace of this.topicStores(topic, groups))
-        for (const keyword of topic.keywords)
-          add(marketplace, keyword, null, topic.id, minDiscount);
-    }
+        for (const keyword of topic.keywords) add(marketplace, keyword, null, topic.id);
     return [...searches.values()];
   }
   // Stores that have something to search, ready or not.

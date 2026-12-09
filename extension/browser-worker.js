@@ -91,16 +91,21 @@ export function createBrowserWorker({
   // A minimized window can throttle the store page. When the affiliate generator is slow,
   // the window is restored (unfocused, behind the user's window) and minimized again after.
   let restored = false;
+  // Restoring only happens from a minimized window; returns whether the window was restored.
   async function setWindowState(state) {
-    if (windowId === null || !chromeApi.windows?.update) return;
+    if (windowId === null || !chromeApi.windows?.update) return false;
     try {
+      if (state === 'normal' && (await chromeApi.windows.get(windowId)).state !== 'minimized')
+        return false;
       await chromeApi.windows.update(windowId, {
         state,
         ...(state === 'normal' ? { focused: false } : {}),
       });
       restored = state === 'normal';
+      return restored;
     } catch {
       /* The user may have closed the window. */
+      return false;
     }
   }
   async function perform(job, steps) {
@@ -174,21 +179,23 @@ export function createBrowserWorker({
       // With the official Shopee API the server makes the link; the page is only read.
       if (job.payload.apiLink === true && job.marketplace === 'shopee') return { observation };
       // In a minimized window the store renders its affiliate bar late or not at all: after
-      // 6 seconds the window is restored (unfocused) and the bar is looked for again.
+      // 6 seconds a minimized window is restored (unfocused) and the bar is looked for for 6
+      // more seconds. A window that was not minimized gets no extra time.
       await step('open_affiliate', async () => {
+        let lastAttempt = 23;
         for (let attempt = 0; ; attempt++) {
-          if (attempt === 12) await setWindowState('normal');
+          if (attempt === 12 && !restored && (await setWindowState('normal'))) lastAttempt = 35;
           try {
             return await execute(tabId, clickAffiliate, [job.marketplace]);
           } catch (error) {
-            if (attempt === 35 || error.code === 'store_login_required') throw error;
+            if (attempt >= lastAttempt || error.code === 'store_login_required') throw error;
             await delay(500);
           }
         }
       });
       const affiliateUrl = await step('read_affiliate', async () => {
         for (let attempt = 0; attempt < 60; attempt++) {
-          if (attempt === 30) await setWindowState('normal');
+          if (attempt === 30 && !restored) await setWindowState('normal');
           if (attempt === 30 && job.marketplace === 'mercadolivre') {
             await execute(tabId, closeAffiliate, [job.marketplace]);
             await delay(500);

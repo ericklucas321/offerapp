@@ -299,10 +299,24 @@ export function extractMarketDocument() {
   const otherOffers = '.ui-pdp-buy-box-offers__offer-list-item,.ui-pdp-other-sellers,.poly-card';
   // The visible label only: ML puts screen-reader hints inside the button
   // ("Comprar agora. Escolha Voltagem para continuar com sua compra.").
+  // Text nodes under display:none/visibility:hidden elements or inside SVG are skipped too.
   const buttonLabel = (e) => {
-    const copy = e.cloneNode(true);
-    for (const hidden of copy.querySelectorAll('.andes-visually-hidden')) hidden.remove();
-    return copy.textContent.replace(/\s+/g, ' ').trim();
+    const parts = [];
+    const walker = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (!parent || parent.closest('.andes-visually-hidden,svg')) continue;
+      let shown = true;
+      for (let x = parent; x && x !== e.parentElement; x = x.parentElement) {
+        const st = getComputedStyle(x);
+        if (st.display === 'none' || st.visibility === 'hidden') {
+          shown = false;
+          break;
+        }
+      }
+      if (shown) parts.push(node.data);
+    }
+    return parts.join(' ').replace(/\s+/g, ' ').trim();
   };
   const buyButtons = Array.from(purchase.querySelectorAll('button,a[role="button"]')).filter(
     (e) =>

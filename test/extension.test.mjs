@@ -142,7 +142,7 @@ test('gerador lento restaura a janela sem foco e minimiza de novo ao terminar', 
   const states = [];
   chromeApi.windows = {
     create: async () => ({ id: 40 }),
-    get: async (id) => ({ id }),
+    get: async (id) => ({ id, state: states.at(-1)?.state ?? 'minimized' }),
     update: async (id, options) => states.push(options),
   };
   let reads = 0;
@@ -167,7 +167,7 @@ test('barra de afiliado lenta na janela minimizada: restaura a janela e encontra
   const states = [];
   chromeApi.windows = {
     create: async () => ({ id: 40 }),
-    get: async (id) => ({ id }),
+    get: async (id) => ({ id, state: states.at(-1)?.state ?? 'minimized' }),
     update: async (id, options) => states.push(options),
   };
   let clicks = 0;
@@ -186,6 +186,35 @@ test('barra de afiliado lenta na janela minimizada: restaura a janela e encontra
   await worker.run();
   assert.equal(clicks, 1);
   assert.deepEqual(states, [{ state: 'normal', focused: false }, { state: 'minimized' }]);
+});
+test('barra de afiliado ausente com a janela já visível: não restaura e não espera mais', async () => {
+  const { worker, chromeApi } = workerFixture({
+    job: {
+      id: 1,
+      kind: 'refresh',
+      marketplace: 'amazon',
+      payload: { productUrl: 'https://www.amazon.com.br/dp/B012345678' },
+    },
+  });
+  const states = [];
+  chromeApi.windows = {
+    create: async () => ({ id: 40 }),
+    get: async (id) => ({ id, state: 'normal' }),
+    update: async (id, options) => states.push(options),
+  };
+  let clicks = 0;
+  chromeApi.scripting.executeScript = async ({ func }) => {
+    if (func.name === 'readProduct')
+      return [{ result: { title: 'P', priceCents: 100, stockStatus: 'available' } }];
+    if (func.name === 'clickAffiliate') {
+      clicks++;
+      return [{ result: { error: 'Barra não visível.', code: 'affiliate_tool_missing' } }];
+    }
+    return [{ result: null }];
+  };
+  await worker.run();
+  assert.equal(clicks, 24);
+  assert.deepEqual(states, []);
 });
 test('sem API de janelas a busca abre aba inativa', async () => {
   const { worker, chromeApi } = workerFixture();
@@ -210,6 +239,9 @@ test('leitura da busca distingue carregamento, verificação, vazio e resultados
   body.innerText = 'Verifique que você é humano';
   assert.equal(findProducts('mercadolivre').code, 'store_verification_required');
   body.innerText = 'Não encontramos resultados';
+  assert.deepEqual(findProducts('mercadolivre'), []);
+  // Search with the store's discount filter and nothing left.
+  body.innerText = 'Não há anúncios que correspondam à sua busca.';
   assert.deepEqual(findProducts('mercadolivre'), []);
   body.innerText = 'Resultados';
   links = [
