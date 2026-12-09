@@ -1,8 +1,13 @@
 export const STORE_ADAPTERS = {
   mercadolivre: {
     label: 'Mercado Livre',
-    search: (q) =>
-      `https://lista.mercadolivre.com.br/${encodeURIComponent(q.replaceAll(' ', '-'))}`,
+    // The store's own discount filter ("Mais de 20% OFF"): it only offers these ranges, so the
+    // group's minimum is rounded down and the search never asks for more than the group does.
+    search: (q, { minDiscount = 0 } = {}) => {
+      const range = [70, 60, 50, 40, 30, 25, 20, 15, 10].find((d) => d <= minDiscount);
+      const filter = range ? `_Discount_${range}-100_NoIndex_True` : '';
+      return `https://lista.mercadolivre.com.br/${encodeURIComponent(q.replaceAll(' ', '-'))}${filter}`;
+    },
   },
   amazon: {
     label: 'Amazon',

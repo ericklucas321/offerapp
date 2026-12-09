@@ -129,21 +129,29 @@ export class Platform {
   }
   // Every search the panel's rules ask for: the terms of each enabled group's niches in the
   // group's stores, plus each enabled topic's extra terms in its groups' stores. A term asked
-  // twice for one store is searched once.
+  // twice for one store is searched once, with the smallest minimum discount of the groups
+  // asking for it (the store filters by discount, so no group loses offers it would accept).
   searchPlan() {
     const groups = this.groups().filter((g) => g.enabled);
     const searches = new Map();
-    const add = (marketplace, keyword, niche, topicId) => {
+    const add = (marketplace, keyword, niche, topicId, minDiscount) => {
       const key = `${marketplace}|${keyword.toLowerCase()}`;
-      if (!searches.has(key)) searches.set(key, { marketplace, keyword, niche, topicId });
+      const known = searches.get(key);
+      if (!known) searches.set(key, { marketplace, keyword, niche, topicId, minDiscount });
+      else known.minDiscount = Math.min(known.minDiscount, minDiscount);
     };
     for (const g of groups)
       for (const id of g.niches)
         for (const keyword of NICHES_BY_ID.get(id)?.search || [])
-          for (const marketplace of g.stores) add(marketplace, keyword, id, null);
-    for (const topic of this.topics().filter((t) => t.enabled))
+          for (const marketplace of g.stores) add(marketplace, keyword, id, null, g.min_discount);
+    for (const topic of this.topics().filter((t) => t.enabled)) {
+      const minDiscount = Math.min(
+        ...groups.filter((g) => topic.groupIds.includes(g.id)).map((g) => g.min_discount),
+      );
       for (const marketplace of this.topicStores(topic, groups))
-        for (const keyword of topic.keywords) add(marketplace, keyword, null, topic.id);
+        for (const keyword of topic.keywords)
+          add(marketplace, keyword, null, topic.id, minDiscount);
+    }
     return [...searches.values()];
   }
   // Stores that have something to search, ready or not.
@@ -1435,9 +1443,9 @@ export class Platform {
     )
       return;
     let created = 0;
-    for (const { marketplace, keyword, niche, topicId } of this.searchPlan()) {
+    for (const { marketplace, keyword, niche, topicId, minDiscount } of this.searchPlan()) {
       if (!this.connectionReady(marketplace)) continue;
-      this.addJob(marketplace, 'search', { keyword, niche }, { topicId });
+      this.addJob(marketplace, 'search', { keyword, niche, minDiscount }, { topicId });
       created++;
     }
     // A store suspended by a failed read is tested again once per cycle with its last product,

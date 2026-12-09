@@ -535,6 +535,17 @@ test('termo repetido em dois grupos ou nos termos extras gera uma busca só', (t
   assert.equal(extra.topicId, 1);
 });
 
+test('busca leva o menor desconto mínimo dos grupos que pedem o termo', (t) => {
+  const { platform, store } = fixture(t);
+  bothGroups(store);
+  platform.saveGroup({ id: '123@g.us', niches: ['casa'], minDiscount: 30 }, GROUPS);
+  platform.saveGroup({ id: '456@g.us', niches: ['casa', 'pet'], minDiscount: 15 }, GROUPS);
+  platform.tick();
+  const jobs = searchJobs(store);
+  assert.equal(jobs.find((j) => j.keyword === 'cafeteira').minDiscount, 15);
+  assert.equal(jobs.find((j) => j.keyword === 'racao').minDiscount, 15);
+});
+
 test('termos extras usam as lojas dos grupos ativos do tema', (t) => {
   const { platform, store } = fixture(t);
   store.prepare("UPDATE store_connections SET state='ready' WHERE marketplace='amazon'").run();

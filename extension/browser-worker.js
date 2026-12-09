@@ -126,7 +126,11 @@ export function createBrowserWorker({
     const adapter = STORE_ADAPTERS[job.marketplace];
     if (!adapter) throw new Error('Loja não suportada.');
     const tabId = await step('open_page', () =>
-      openTab(job.kind === 'search' ? adapter.search(job.payload.keyword) : job.payload.productUrl),
+      openTab(
+        job.kind === 'search'
+          ? adapter.search(job.payload.keyword, job.payload)
+          : job.payload.productUrl,
+      ),
     );
     try {
       if (job.kind === 'search') {
@@ -169,12 +173,15 @@ export function createBrowserWorker({
       });
       // With the official Shopee API the server makes the link; the page is only read.
       if (job.payload.apiLink === true && job.marketplace === 'shopee') return { observation };
+      // In a minimized window the store renders its affiliate bar late or not at all: after
+      // 6 seconds the window is restored (unfocused) and the bar is looked for again.
       await step('open_affiliate', async () => {
         for (let attempt = 0; ; attempt++) {
+          if (attempt === 12) await setWindowState('normal');
           try {
             return await execute(tabId, clickAffiliate, [job.marketplace]);
           } catch (error) {
-            if (attempt === 23 || error.code === 'store_login_required') throw error;
+            if (attempt === 35 || error.code === 'store_login_required') throw error;
             await delay(500);
           }
         }

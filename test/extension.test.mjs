@@ -155,6 +155,38 @@ test('gerador lento restaura a janela sem foco e minimiza de novo ao terminar', 
   await worker.run();
   assert.deepEqual(states, [{ state: 'normal', focused: false }, { state: 'minimized' }]);
 });
+test('barra de afiliado lenta na janela minimizada: restaura a janela e encontra', async () => {
+  const { worker, chromeApi } = workerFixture({
+    job: {
+      id: 1,
+      kind: 'refresh',
+      marketplace: 'amazon',
+      payload: { productUrl: 'https://www.amazon.com.br/dp/B012345678' },
+    },
+  });
+  const states = [];
+  chromeApi.windows = {
+    create: async () => ({ id: 40 }),
+    get: async (id) => ({ id }),
+    update: async (id, options) => states.push(options),
+  };
+  let clicks = 0;
+  chromeApi.scripting.executeScript = async ({ func }) => {
+    if (func.name === 'readProduct')
+      return [{ result: { title: 'P', priceCents: 100, stockStatus: 'available' } }];
+    if (func.name === 'clickAffiliate') {
+      // The bar only renders once the window is no longer minimized.
+      if (!states.length)
+        return [{ result: { error: 'Barra não visível.', code: 'affiliate_tool_missing' } }];
+      clicks++;
+      return [{ result: true }];
+    }
+    return [{ result: 'https://amzn.to/abc' }];
+  };
+  await worker.run();
+  assert.equal(clicks, 1);
+  assert.deepEqual(states, [{ state: 'normal', focused: false }, { state: 'minimized' }]);
+});
 test('sem API de janelas a busca abre aba inativa', async () => {
   const { worker, chromeApi } = workerFixture();
   let active;

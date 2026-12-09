@@ -296,10 +296,17 @@ export function extractMarketDocument() {
   // Catalog pages list other sellers (each with its own buy button) inside the purchase column.
   // Only the button of the selected offer or of the main buy box speaks for this listing.
   const otherOffers = '.ui-pdp-buy-box-offers__offer-list-item,.ui-pdp-other-sellers,.poly-card';
+  // The visible label only: ML puts screen-reader hints inside the button
+  // ("Comprar agora. Escolha Voltagem para continuar com sua compra.").
+  const buttonLabel = (e) => {
+    const copy = e.cloneNode(true);
+    for (const hidden of copy.querySelectorAll('.andes-visually-hidden')) hidden.remove();
+    return copy.textContent.replace(/\s+/g, ' ').trim();
+  };
   const buyButtons = Array.from(purchase.querySelectorAll('button,a[role="button"]')).filter(
     (e) =>
       rendered(e) &&
-      /^comprar agora$/i.test(e.innerText.trim()) &&
+      /^comprar agora$/i.test(buttonLabel(e)) &&
       (selectedOffer || !e.closest(otherOffers)),
   );
   // Stock text of other sellers on a catalog page says nothing about this listing.

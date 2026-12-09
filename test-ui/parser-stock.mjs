@@ -76,6 +76,18 @@ try {
   assert.equal(doc.buyEnabled, false, 'dois botões próprios são ambíguos');
   results.push('dois botões de compra');
 
+  // ML (dez/2026): anúncio com voltagem não escolhida põe um aviso só para leitor de tela
+  // dentro do botão.
+  doc = await read(
+    buyBox('Estoque disponível').replace(
+      '<button>Comprar agora</button>',
+      '<button><span class="andes-button__content">Comprar agora<span class="andes-visually-hidden" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)">. Escolha Voltagem para continuar com sua compra.</span></span></button>',
+    ) + '</div>',
+  );
+  assert.equal(doc.buyButtonCount, 1, 'aviso escondido no botão não muda o rótulo');
+  assert.equal(doc.buyEnabled, true);
+  results.push('aviso escondido no botão');
+
   doc = await read(buyBox('Sem estoque') + '</div>');
   assert.equal(doc.stock, false);
   assert.equal(doc.stockUnavailable, true);
@@ -122,4 +134,4 @@ try {
 } finally {
   await browser.close();
 }
-console.log(`Leitor de estoque: ${results.length}/10 cenários (${results.join(', ')})`);
+console.log(`Leitor de estoque: ${results.length}/11 cenários (${results.join(', ')})`);
